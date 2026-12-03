@@ -1,1 +1,6 @@
 domain-specs/
+docs/
+.env
+.env.*
+!.env.example
+
