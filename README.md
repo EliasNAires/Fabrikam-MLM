@@ -2,7 +2,7 @@
 
 Internal web application for **Fabrikam Executive Search** that converts batches of candidate CVs (PDF) into formatted Word (`.docx`) candidate reports using Fabrikam's own Word templates—while allowing Managers to upload, review, and version templates without developer involvement.
 
-> **Project Status (Day 2 — Functional Analysis & Architecture):** Stakeholder clarification questions (Batch 1) have been sent to Fabrikam's Head of Research. Core domain decisions, workflow diagrams, and state lifecycles are logged below; ERD, RBAC matrix, stack finalization, and implementation are in progress.
+> **Project Status (Day 2 — Functional Analysis & Architecture):** Stakeholder clarification questions (Batch 1) have been sent to Fabrikam's Head of Research. Core domain decisions, workflow diagrams, and state lifecycles are logged below; ERD, Permissions Matrix, stack finalization, and implementation are in progress.
 
 ---
 
@@ -24,7 +24,7 @@ Today, consultants copy candidate data from PDF CVs into Fabrikam's Word templat
 
 ### How the Components Fit Together
 
-*To be completed with the System Architecture Diagram, Sequence Diagram, ERD, RBAC Matrix, and Edge-Case Decision Table.*
+*To be completed with the System Architecture Diagram, Sequence Diagram, ERD, Permissions Matrix, and Edge-Case Decision Table.*
 
 ### Key Technical Decisions & Rationale
 
@@ -91,13 +91,13 @@ stateDiagram-v2
         Generating --> [*]
     }
 
-    Validating --> Rejected: Not a CV / Non-English
+    Validating --> Flagged: Not a CV / Non-English
     Processing --> Ready: .docx saved
     Processing --> Failed: Parse, AI, or render error
 
     Ready --> Queued: Updated CV / Regenerate
     Failed --> Queued: Retry
-    Rejected --> [*]
+    Flagged --> [*]
 ```
 
 #### Template Version Lifecycle
@@ -124,14 +124,14 @@ stateDiagram-v2
 | **D2** | **Mid-position template updates:** Should existing reports stay as-is when a new template activates, and which version applies to new uploads? | Sent to Client | Keep existing reports as-is with an "outdated template" indicator for on-demand regeneration; new uploads use the active template. | Track `template_version_id` per report; compare against active template in UI rather than auto-regenerating in bulk. |
 | **D3** | **Ordering & emphasis defaults:** Current template drops the previous template's instructions for oldest-first order and bolding the main degree. | Sent to Client | Default to oldest-first chronological order for Education, Courses, and Career, and bold the highest degree when not otherwise specified. | Apply deterministic sorting and emphasis defaults during extraction/rendering unless overridden by template instructions. |
 | **D4** | **Non-CV files in a batch (e.g., cover letters):** Skip without creating a candidate? | Sent to Client | Flag clearly as `Not a CV` and skip without creating a candidate. | Classify document before extraction and surface explicit per-file status instead of silently discarding. |
-| **D5** | **Cover details, Comments line & visibility:** Auto-fill `Date` and `Prepared by`? Leave Comments untouched? Can all consultants see all positions? | Sent to Client | Auto-fill `Date` and `Prepared by` from generation date and signed-in user; leave `[Write your comments...]` untouched; allow all consultants to view all positions. | Inject report metadata at render time; protect instruction placeholders from missing-field removal; share position read access across roles while restricting template and delete actions to Managers. |
+| **D5** | **Cover details, Comments line & visibility:** Auto-fill `Date` and `Prepared by`? Leave Comments untouched? Can all consultants see all positions? | Sent to Client | Auto-fill `Date` and `Prepared by` from generation date and signed-in user; leave `[Write your comments...]` untouched; allow all consultants to view all positions. | Inject report metadata at render time; tag consultant-only instruction placeholders as protected (`keep_placeholder`) in the template schema during parsing/review so unseen templates preserve them verbatim and never treat them as missing CV fields; share position read access across roles while restricting template and delete actions to Managers. |
 
 ### Self-Adopted Requirement Decisions
 
 | ID      | Ambiguity / Edge Case                                                                               | Adopted Decision                                                                                                                                                                                                                                                                                                | Implementation Consequence                                                                                                                                                                            |
 | :------ | :-------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **D6**  | **Updating an existing candidate's CV** (e.g., newer CV with changed role, phone, or family status) | Treat the newly uploaded CV as the sole source of truth (full replacement, no field-level merging with prior data).                                                                                                                                                                                             | Re-extract cleanly from the latest uploaded PDF on candidate update so stale personal details never leak into regenerated reports.                                                                    |
-| **D7**  | **Processing status granularity & incomplete reports**                                              | Expose explicit per-report statuses (`Queued`, `Validating`, `Extracting`, `Generating`, `Ready`, `Rejected (Not a CV / Non-English)`, `Failed`) and display a count/indicator whenever a ready report contains blank fields left for manual completion.                                                        | Track structured job states and record the count of `leave_blank` fields during generation so consultants immediately spot which Word files need follow-up.                                           |
+| **D7**  | **Processing status granularity & incomplete reports**                                              | Expose explicit per-report statuses (`Queued`, `Validating`, `Extracting`, `Generating`, `Ready`, `Flagged (Not a CV / Non-English)`, `Failed`) and display a count/indicator whenever a ready report contains blank fields left for manual completion.                                                        | Track structured job states and record the count of `leave_blank` fields during generation so consultants immediately spot which Word files need follow-up.                                           |
 | **D8**  | **Batch report downloads**                                                                          | Support both individual `.docx` downloads and a single "Download All (.zip)" action per position.                                                                                                                                                                                                               | Provide an authenticated endpoint to stream a ZIP archive of all `Ready` reports for a position.                                                                                                      |
 | **D9**  | **Candidate scoping (per-position vs. global pool)**                                                | Scope candidates strictly to a single Position (`Position 1 → N Candidates`).                                                                                                                                                                                                                                   | Prevents consultants from causing side effects on positions they aren't working on, keeps deletion boundaries clean, and matches the brief's rule that each uploaded CV creates a new candidate.      |
 | **D10** | **Duplicate-candidate detection**                                                                   | Detect potential duplicates using deterministic/mechanical rules (e.g., matching name/surname within the same position post-extraction) rather than AI matching, and surface a non-blocking warning so the consultant decides.                                                                                  | Avoids unnecessary LLM token cost and false auto-merges; keeps candidate creation explicit while giving consultants a clear warning badge.                                                            |
