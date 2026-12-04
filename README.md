@@ -2,7 +2,7 @@
 
 Internal web application for **Fabrikam Executive Search** that converts batches of candidate CVs (PDF) into formatted Word (`.docx`) candidate reports using Fabrikam's own Word templates—while allowing Managers to upload, review, and version templates without developer involvement.
 
-> **Project Status (Day 2 — Functional Specification Locked):** Stakeholder clarification questions (Batch 1) have been sent to Fabrikam's Head of Research. Core functional/non-functional requirements, Permissions Matrix, and Edge-Case Decision Table are locked in [`docs/functional-spec.md`](docs/functional-spec.md). ERD, Sequence Diagram, Architecture Diagram, stack finalization, and implementation are next.
+> **Project Status (Day 2 — Functional Specification Locked):** Stakeholder clarification questions (Batch 1) have been sent to Fabrikam's Head of Research. Core functional/non-functional requirements, Permissions Matrix, and Edge-Case Decision Table are locked in [`docs/functional-spec.md`](docs/functional-spec.md). The ERD ([`docs/erd.md`](docs/erd.md)) and Sequence Diagrams ([`docs/sequence.md`](docs/sequence.md)) are done; the Architecture Diagram, stack finalization, and implementation are next.
 
 ## 1. Overview (What This System Does)
 
@@ -39,14 +39,14 @@ All authenticated users share read visibility across Positions so consultants ca
 
 ### How the Components Fit Together
 
-*Full Functional & Non-Functional Requirements, Permissions Matrix, and Edge-Case Decision Table live in [`docs/functional-spec.md`](docs/functional-spec.md). System Architecture Diagram, Sequence Diagram, and ERD are in progress.*
+*Full Functional & Non-Functional Requirements, Permissions Matrix, and Edge-Case Decision Table live in [`docs/functional-spec.md`](docs/functional-spec.md). The data model lives in [`docs/erd.md`](docs/erd.md) and the processing flow in [`docs/sequence.md`](docs/sequence.md). The System Architecture Diagram is in progress.*
 
 ### Key Technical Decisions & Rationale
 
 * **Dual Storage (Relational DB + Blob Storage):** Structured state, metadata, template schemas, and extracted data are stored in PostgreSQL, while binary artifacts (uploaded CV PDFs, template `.docx` files, and generated report `.docx` files) are stored in Azure Blob Storage. Persisting original CVs enables on-demand report regeneration when a new template adds fields; persisting generated reports enables instant individual and batch ZIP downloads.
 * **Text-First PDF Extraction (with Vision Fallback):** Extract raw text and PDF metadata first rather than defaulting to base64 page images, keeping token consumption low and latency fast under the 10,000 TPM Azure OpenAI limit. Vision (`input_image`) is reserved strictly as a fallback when a PDF is scanned/image-only and yields near-empty text.
-* **Azure OpenAI Decisions API (Classification & Routing Gates):** Leverage Microsoft Foundry's recently released **Decisions API** (GA) as a faster, lower-cost, type-enforced alternative for lightweight classification gates (`is_cv`, `is_english`) before invoking full structured extraction on `/responses` (pending endpoint verification on the provisioned deployment).
-* **Deterministic Re-Rendering for Consultant Comments:** Optional plain-text comments entered in the UI are stored as a slot-keyed JSON map and injected via deterministic `.docx` re-rendering from stored extracted JSON—requiring zero additional LLM calls.
+* **CV & Language Check (`is_cv`, `is_english`):** Either a separate lightweight call (e.g., Microsoft Foundry's **Decisions API**, pending endpoint verification) before extraction, or combined with extraction in a single `/responses` call. The choice will be made by measuring tokens and latency on the sample CVs.
+* **Live Processing Experience as a Centerpiece:** Batch progress is where consultants spend their waiting time, so status changes are pushed live (Server-Sent Events) and shown stage by stage. The screen should impress when speed allows and never look broken in the worst case: progress only completes on real events, and files waiting for AI capacity say so explicitly (D15).
 * **Target Cloud Platform:** Microsoft Azure (**Azure Container Apps** + Infrastructure as Code), with strict server-side isolation of the Azure OpenAI endpoint and credentials.
 
 ### Core Workflows
@@ -58,14 +58,15 @@ flowchart TD
     A[Consultant creates Position<br/>Job Title + Hiring Company] --> B[Upload batch of PDF CVs]
     B --> C[Queue jobs & extract PDF text/metadata<br/>Vision fallback if scanned]
     C --> D{Valid CV &<br/>in English?}
-    D -- No --> E[Flag as 'Not a CV' or 'Non-English'<br/>Skip candidate creation]
-    D -- Yes --> F[Create Position-scoped Candidate<br/>& extract fields per Active Template]
+    D -- No --> E[Show as 'Not a CV' or 'Non-English'<br/>in post-batch summary - not saved]
+    E -. Process anyway .-> F
+    D -- Yes --> F[Extract fields per Active Template]
     F --> G{Deterministic name match<br/>within same Position?}
     G -- Yes --> H[Attach non-blocking<br/>Duplicate Warning badge]
     G -- No --> I[Render .docx report]
     H --> I
     I --> J[Apply missing-field rules,<br/>auto-fill Cover metadata & count blanks]
-    J --> K[Status: Ready<br/>Show blank-field / comment badges if any]
+    J --> K[Save Candidate & Report<br/>Status: Ready<br/>Show blank-field / comment badges if any]
     K --> L[Optional plain-text comment in UI<br/>Deterministic .docx re-render]
     K --> M[Download individual .docx<br/>or Batch .zip]
     L --> M
@@ -78,7 +79,8 @@ flowchart TD
 ```mermaid
 flowchart TD
     A[Manager uploads human-written .docx<br/>as Fabrikam writes it] --> B[System parses template<br/>& detects fields/structure]
-    B --> C[Review & Confirm Screen<br/>Manager inspects detected fields]
+    B --> B2[Match fields to Active version<br/>exact label first, then AI suggestion]
+    B2 --> C[Review & Confirm Screen<br/>Manager inspects detected fields<br/>& corrects matches]
     C --> D[Manager configures missing-field toggles<br/>Keep blank vs. Remove line]
     D --> E{Manager decision}
     E -- Cancel --> F[Discard Draft<br/>No change to active template]
@@ -110,7 +112,8 @@ stateDiagram-v2
     Processing --> Failed: Parse, AI, or render error
 
     Ready --> Queued: Updated CV / Regenerate
-    Failed --> Queued: Retry
+    Failed --> Queued: Retry (resend file)
+    Flagged --> Queued: Process anyway
     Flagged --> [*]
 ```
 
@@ -118,9 +121,9 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Draft: Manager uploads .docx
-    Draft --> Cancelled: Manager cancels
-    Draft --> Active: Manager confirms
+    [*] --> Draft: Manager uploads .docx (not saved)
+    Draft --> Cancelled: Manager cancels (nothing saved)
+    Draft --> Active: Manager confirms (saved)
     Active --> Archived: Another version activated
     Archived --> Active: Manager reactivates
     Cancelled --> [*]
@@ -133,22 +136,26 @@ stateDiagram-v2
 | ID | Question / Ambiguity | Status | Default Adopted (Until Confirmed) | Implementation Consequence |
 | :--- | :--- | :--- | :--- | :--- |
 | **D1** | **Missing CV fields (remove line vs. leave blank):** Is there a fixed firm-wide rule, or does it vary per position? | Sent to Client | Managers set a default per template field on confirmation; consultants can override per position. | Store per-field policy (`remove_line` / `leave_blank`) on the template schema with optional position-level overrides. |
-| **D2** | **Mid-position template updates:** Should existing reports stay as-is when a new template activates, and which version applies to new uploads? | Sent to Client | Keep existing reports as-is with an "outdated template" indicator for on-demand regeneration; new uploads use the active template. | Track `template_version_id` per report; compare against active template in UI rather than auto-regenerating in bulk. |
+| **D2** | **Mid-position template updates:** Should existing reports stay as-is when a new template activates, and which version applies to new uploads? | Sent to Client | Keep existing reports as-is with an "outdated template" indicator for on-demand regeneration; new uploads use the active template. | Track `template_id` per report; compute the indicator on demand by comparing against the active template rather than storing it or auto-regenerating in bulk. |
 | **D3** | **Ordering & emphasis defaults:** Current template drops the previous template's instructions for oldest-first order and bolding the main degree. | Sent to Client | Default to oldest-first chronological order for Education, Courses, and Career, and bold the highest degree when not otherwise specified. | Apply deterministic sorting and emphasis defaults during extraction/rendering unless overridden by template instructions. |
-| **D4** | **Non-CV files in a batch (e.g., cover letters):** Skip without creating a candidate? | Sent to Client | Flag clearly as `Not a CV` and skip without creating a candidate. | Classify document before extraction and surface explicit per-file status instead of silently discarding; consultants decide whether to handle manually or discard. |
-| **D5** | **Cover details, Comments line & visibility:** Auto-fill `Date` and `Prepared by`? Leave Comments untouched? Can all consultants see all positions? | Sent to Client | Auto-fill `Date` and `Prepared by` from generation date and signed-in user; tag instruction placeholders as protected (`keep_placeholder`) and expose an optional plain-text comment box; allow all consultants to view all positions. | Inject report metadata at render time; preserve instruction placeholders verbatim when empty or inject plain-text consultant input via deterministic `.docx` re-render (zero LLM calls); share position read access across both roles while restricting template and delete actions to Managers. |
+| **D4** | **Non-CV files in a batch (e.g., cover letters):** Skip without creating a candidate? | Sent to Client | Flag clearly as `Not a CV` and skip without creating a candidate. Flagged files are not saved; they appear in the uploader's post-batch summary with a `Process anyway` option. | Classify document before extraction and surface explicit per-file status instead of silently discarding; consultants decide whether to discard or process anyway (the browser resends the file, skipping the check). |
+| **D5** | **Cover details, Comments line & visibility:** Auto-fill `Date` and `Prepared by`? Leave Comments untouched? Can all consultants see all positions? | Sent to Client | Auto-fill `Date` from the generation date and `Prepared by` from the user who uploaded the candidate's current CV; tag instruction placeholders as protected (`keep_placeholder`) and expose an optional plain-text comment box; allow all consultants to view all positions. | Inject report metadata at render time; preserve instruction placeholders verbatim when empty or inject plain-text consultant input via deterministic `.docx` re-render (zero LLM calls); share position read access across both roles while restricting template and delete actions to Managers. |
 
 ### Self-Adopted Requirement Decisions
 
 | ID | Ambiguity / Edge Case | Adopted Decision | Implementation Consequence |
 | :--- | :--- | :--- | :--- |
 | **D6** | **Updating an existing candidate's CV** (e.g., newer CV with changed role, phone, or family status) | Treat the newly uploaded CV as the sole source of truth (full replacement, no field-level merging with prior data). | Re-extract cleanly from the latest uploaded PDF on candidate update so stale personal details never leak into regenerated reports. |
-| **D7** | **Processing status granularity & incomplete reports** | Expose explicit per-report statuses (`Queued`, `Validating`, `Extracting`, `Generating`, `Ready`, `Flagged (Not a CV / Non-English)`, `Failed`) and display indicators whenever a ready report contains blank fields or unfilled comment slots. | Track structured job states, record the count of `leave_blank` fields, and surface a `Comment needed` badge until optional instruction slots are filled. |
+| **D7** | **Processing status granularity & incomplete reports** | Expose explicit per-report statuses (`Queued`, `Validating`, `Extracting`, `Generating`, `Ready`, `Flagged (Not a CV / Non-English)`, `Failed`) and display indicators whenever a ready report contains blank fields or unfilled comment slots. For new uploads, in-progress, `Flagged`, and `Failed` states live only in the uploader's session. | Track structured job states, record the count of `leave_blank` fields, and surface a `Comment needed` badge until optional instruction slots are filled. |
 | **D8** | **Batch report downloads** | Support both individual `.docx` downloads and a single "Download All (.zip)" action per position. | Provide an authenticated endpoint to stream a ZIP archive of all `Ready` reports for a position. |
 | **D9** | **Candidate scoping (per-position vs. global pool)** | Scope candidates strictly to a single Position (`Position 1 → N Candidates`). | Prevents consultants from causing side effects on positions they aren't working on, keeps deletion boundaries clean, and matches the brief's rule that each uploaded CV creates a new candidate. |
-| **D10** | **Duplicate-candidate detection** | Detect potential duplicates using deterministic/mechanical rules (e.g., matching name/surname within the same position post-extraction) rather than AI matching, and surface a non-blocking warning so the consultant decides. | Avoids unnecessary LLM token cost and false auto-merges; keeps candidate creation explicit while giving consultants a clear warning badge. |
+| **D10** | **Duplicate-candidate detection** | Detect potential duplicates using deterministic/mechanical rules (e.g., matching name/surname within the same position post-extraction) rather than AI matching, and surface a non-blocking warning so the consultant decides. | Avoids unnecessary LLM token cost and false auto-merges; keeps candidate creation explicit while giving consultants a clear warning badge. The warning is computed on demand, so it stays correct when candidates are deleted or updated. |
 | **D11** | **Manager missing-field configuration UX** | Place the default missing-field configuration inside the Template **Review & Confirm** phase as per-field toggles (`Keep blank if missing` vs. `Remove line if missing`), pre-filled with smart defaults. Consultants can override the missing-field configuration per position from the **Positions** section. | Gives Managers a single, developer-free place to govern firm-wide field importance whenever a new template is introduced, while letting consultants tailor field rules directly within each position. |
 | **D12** | **Non-English CVs** | Actively detect and flag non-English documents rather than silently attempting extraction. | Run a language check alongside the CV-classification gate and surface an explicit `Flagged` status so consultants can handle exceptions manually or discard them. |
+| **D13** | **Recognizing the same field across template versions** (so Position overrides and consultant comments carry over) | Match each new field to the Active version's fields: exact label match first, then an AI suggestion for the rest ("which of these fields is it, or none?"). The Manager checks and corrects the matches on the Review & Confirm screen. | Each field has a permanent ID; matched fields reuse it, so overrides and comments always point to the same ID across versions and rollbacks. |
+| **D14** | **When a Candidate is created** | Create the Candidate and its Report together, only when the report is generated successfully. Flagged and failed uploads are not saved. | The stored PDF is kept only for successful candidates (used for regeneration); `Process anyway` and `Retry` resend the file from the browser. |
+| **D15** | **Live processing experience** (batch progress is the centerpiece of the consultant's workflow) | The live status screen must impress when speed allows and never look broken in the worst case. Status changes are pushed live; real events move a file to its next stage, measured average times animate progress within a stage without ever showing it finished early, and files waiting for their turn show an explicit `Waiting for AI capacity` state. | Server-Sent Events from the backend; per-stage timing measured on sample CVs to drive the animation. |
+| **D16** | **Processing within the 10,000 TPM limit** | Run a single backend instance that keeps the job list and live statuses in memory, processes several CVs at once, and paces AI calls by tokens used in the last minute (steady progress instead of bursts). On a 429, wait the suggested time and retry; mark `Failed` after 3 tries. | No separate queue service; the instance count is fixed at one; the token limit is a configuration setting, so the same code runs faster on a larger quota. |
 
 ## 5. Deployment & Release Process
 
@@ -168,4 +175,6 @@ stateDiagram-v2
 
 * **Two-Role Model & Native Cloud Observability (No 3rd Admin Role):** Rather than building a custom in-app Admin panel for user provisioning and telemetry, the system sticks strictly to the two domain roles (**Consultant** and **Manager**) using seeded accounts / standard IdP-backed authentication and delegates operational observability, metrics, and logs to Azure-native tooling (Azure Monitor / Application Insights). This keeps scope focused on Fabrikam's core document pipeline while preserving production-grade monitoring.
 * **Plain-Text Comments Only (No Inline Word Editor):** Optional in-app consultant comments support plain text only; rich formatting, tables, or custom layout tweaks remain in Microsoft Word after downloading the `.docx`.
+* **Flagged & Failed Uploads Are Not Saved:** They are visible only to the uploader and are lost if the browser tab is refreshed or closed, so the consultant should keep the tab open until the batch finishes.
+* **Single Backend Instance:** Because in-progress jobs live in memory, the backend runs as exactly one instance; a restart loses unfinished work (consultants re-upload), and the app cannot scale out without moving the job list to a shared queue.
 * *Additional implementation trade-offs to be documented alongside scaffolding and pipeline testing.*
