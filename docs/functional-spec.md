@@ -1,0 +1,84 @@
+# Functional & Non-Functional Specification
+
+This document formalizes the locked behavioral specification for the **Fabrikam Candidate Report Generator** (Pass A). It serves as the source of truth for data modeling (ERD), API contracts, and UI implementation.
+
+---
+
+## 1. Functional Requirements (FRs)
+
+### 1.1 Authentication & Roles
+* **FR-1 (Role-Separated Access):** The system shall authenticate users and enforce two roles: **Consultant** and **Manager**.
+* **FR-2 (Shared Workspace Visibility):** All authenticated Consultants and Managers shall be able to view all Positions, their Candidates, and live Report statuses.
+
+### 1.2 Position Management
+* **FR-3 (Create Position):** Consultants and Managers shall be able to create a Position with a `job_title` and `hiring_company` (injected into report cover pages and confidentiality notices).
+* **FR-4 (Position-Level Missing-Field Overrides):** Consultants and Managers shall be able to override the active template's default missing-field policy (`remove_line` vs. `leave_blank`) for a specific Position.
+* **FR-5 (Delete Position):** Only Managers shall be able to delete a Position, cascading to its Candidates, stored CV PDFs, extracted data, and generated `.docx` reports.
+
+### 1.3 Candidate & CV Ingestion
+* **FR-6 (Batch PDF Upload):** Consultants and Managers shall be able to upload one or multiple PDF files to a Position in a single batch.
+* **FR-7 (Pre-Extraction Classification Gate):** Before full extraction, the system shall validate whether each uploaded PDF is a valid **English CV**. Non-CV files (e.g., cover letters) and non-English documents shall be marked `Flagged` without creating a Candidate record.
+* **FR-8 (Position-Scoped Candidates):** Each valid uploaded CV shall create a new Candidate scoped strictly to that Position (`Position 1 → N Candidates`).
+* **FR-9 (Deterministic Duplicate Warning):** After extraction, the system shall deterministically check for matching candidate names within the same Position and attach a non-blocking `Duplicate Warning` badge without auto-merging.
+* **FR-10 (Update Candidate CV):** Consultants and Managers shall be able to upload a newer PDF CV directly onto an existing Candidate row, replacing the prior CV as the sole source of truth and triggering a clean re-extraction and report regeneration.
+* **FR-11 (Delete Candidate):** Only Managers shall be able to delete an individual Candidate, removing their stored CV PDF, extracted data, and generated `.docx` report.
+
+### 1.4 Report Generation, Status & Downloads
+* **FR-12 (Dynamic Template-Driven Extraction):** The system shall extract only the fields defined by the currently active Template version—handling single values, lists, and nested structures—without requiring code changes when a new template introduces unseen fields.
+* **FR-13 (Design-Fidelity `.docx` Rendering):** The system shall populate the active `.docx` template while preserving Fabrikam's exact fonts, colors, wording, headers/footers, and layout, auto-filling cover metadata (`Date`, `Prepared by`, `Job Title`, `Hiring Company`).
+* **FR-14 (Missing-Field Handling & Indicators):** When a CV omits a requested field, the renderer shall apply the effective policy (Position override, else Template default): either remove the entire line (label included) or keep the label blank and increment the report's `blank_field_count` indicator.
+* **FR-15 (Optional Plain-Text Consultant Comments):** For any template slot tagged `keep_placeholder` (e.g., `[Write your comments here]`), the UI shall expose an optional plain-text input stored as a slot-keyed map. Leaving it empty preserves the placeholder verbatim and shows a `Comment needed` badge; saving text injects it via a deterministic `.docx` re-render (zero LLM calls) and clears the badge.
+* **FR-16 (Live Report Status Tracking):** The system shall surface per-report processing states live: `Queued`, `Validating`, `Extracting`, `Generating`, `Ready`, `Flagged (Not a CV / Non-English)`, and `Failed`.
+* **FR-17 (On-Demand Regeneration & Retry):** Consultants and Managers shall be able to regenerate any `Ready` report (e.g., after a template change) and retry any `Failed` report without re-uploading the PDF.
+* **FR-18 (Individual & Batch Downloads):** Consultants and Managers shall be able to download any `Ready` report individually (`.docx`) or download all `Ready` reports for a Position as a single `.zip` archive.
+
+### 1.5 Template Governance & Versioning
+* **FR-19 (Human-Written Template Upload):** Only Managers shall be able to upload a new `.docx` template written directly by Fabrikam.
+* **FR-20 (Template Parsing, Review & Confirm):** Upon upload, the system shall parse the template into a `Draft`, detect its fields and protected instruction slots (`keep_placeholder`), and present a Review & Confirm screen where the Manager configures default missing-field toggles (`remove_line` vs. `leave_blank`) before confirming or cancelling.
+* **FR-21 (Single Active Version & Rollback):** Confirming a `Draft` shall set it as the sole `Active` template version and archive the previous active version. Managers shall be able to reactivate any earlier `Archived` version at any time.
+* **FR-22 (Non-Destructive Mid-Position Template Changes):** Activating a new template version shall apply automatically to new CV uploads; existing reports shall remain as-is with an `Outdated Template` indicator for optional manual regeneration.
+
+---
+
+## 2. Non-Functional Requirements (NFRs)
+
+* **NFR-1 (PII & Data Isolation):** Candidate CVs and generated reports shall be treated as personal data. All Azure OpenAI calls shall be made strictly from the server side with zero client-side credential exposure, and Manager deletions shall remove both database records and binary files in Blob Storage.
+* **NFR-2 (Rate-Limit & Quota Resilience):** Batch CV processing shall run asynchronously behind a rate-limited queue with backoff/retry handling to operate reliably within the provisioned **10,000 TPM** Azure OpenAI limit.
+* **NFR-3 (Token Efficiency):** PDF ingestion shall default to text/metadata extraction and fall back to Vision (`input_image`) only for scanned/image-only PDFs; consultant comment edits shall re-render `.docx` files deterministically with zero LLM calls.
+* **NFR-4 (Cloud Portability & IaC):** The application shall be containerized and deployed on **Microsoft Azure** (Azure Container Apps + Managed PostgreSQL + Azure Blob Storage) using Infrastructure as Code.
+* **NFR-5 (Observability):** Operational logs, latency, and error telemetry shall be emitted to Azure-native observability tooling (Azure Monitor / Application Insights) rather than a custom in-app observability dashboard.
+
+---
+
+## 3. Permissions Matrix
+
+| Action | Consultant | Manager |
+| :--- | :---: | :---: |
+| Sign in / Sign out | ✅ | ✅ |
+| View all Positions, Candidates, and live Report statuses | ✅ | ✅ |
+| Create a Position (Job Title + Hiring Company) | ✅ | ✅ |
+| Override missing-field rules (`remove_line` / `leave_blank`) per Position | ✅ | ✅ |
+| Upload candidate CVs (single or batch PDF) & update an existing candidate's CV | ✅ | ✅ |
+| Add / edit optional plain-text consultant comments on instruction slots | ✅ | ✅ |
+| Regenerate a report (single or bulk) & retry failed jobs | ✅ | ✅ |
+| Download individual `.docx` reports & Position batch `.zip` | ✅ | ✅ |
+| Upload, review, confirm, cancel, or reactivate Template versions | ❌ | ✅ |
+| Configure default missing-field rules during Template Review & Confirm | ❌ | ✅ |
+| Delete Positions or Candidate data (cascading wipe of CVs & Reports) | ❌ | ✅ |
+
+---
+
+## 4. Edge-Case Decision Table
+
+| # | Condition / Input | System Action | UI State / Indicator |
+| :--- | :--- | :--- | :--- |
+| **1** | **Non-CV PDF uploaded** (e.g., cover letter) | Pre-extraction gate classifies `is_cv = false`; skip extraction and do **not** create a Candidate record. Consultant decides whether to handle manually or discard. | `Flagged (Not a CV)` |
+| **2** | **Non-English PDF uploaded** | Pre-extraction gate classifies `is_english = false`; skip extraction and do **not** create a Candidate record. Consultant decides whether to handle manually or discard. | `Flagged (Non-English)` |
+| **3** | **Consultant comment / instruction placeholder** (e.g., `[Write your comments here]`) | Tagged `keep_placeholder` during template parse (exempt from missing-field removal and blank count). UI exposes an optional plain-text input per detected instruction slot, stored as a slot-keyed map. If left empty, `.docx` preserves the placeholder verbatim; if filled, saving injects the text and triggers a deterministic `.docx` re-render from stored extracted JSON (zero LLM calls). Survives template regeneration if the slot still exists; ignored gracefully if a new template drops it. | `Ready` (downloadable) + `Comment needed` badge while any instruction slot is empty; badge clears automatically once filled |
+| **4** | **CV field missing — policy is `remove_line`** | Remove the entire line (label and value) from the rendered `.docx`; do not increment blank count. | `Ready` (no blank-field warning for this field) |
+| **5** | **CV field missing — policy is `leave_blank`** | Keep the label in the rendered `.docx`, leave the value blank for manual follow-up, and increment `blank_field_count`. | `Ready` + `N blank field(s)` indicator |
+| **6** | **Scanned / image-only PDF** | Text extraction yields near-empty text; automatically fall back to Vision (`input_image`) for extraction. | Normal pipeline (`Queued` → `Processing` → `Ready`) |
+| **7** | **Duplicate candidate name within same Position** | Deterministic post-extraction name match within the same Position; keep both Candidate records explicit (no auto-merge). | `Ready` + non-blocking `Duplicate Warning` badge |
+| **8** | **Updated CV uploaded on an existing Candidate** | Replace stored PDF as sole source of truth (no field-level merging with prior data); re-run extraction and overwrite generated `.docx`. | Transitions `Ready` → `Queued` → `Processing` → `Ready` |
+| **9** | **Manager activates a new Template version mid-Position** | New CV uploads use the new Active template immediately; existing reports remain untouched and retain their original `template_version_id`. | Existing reports show `Outdated Template` badge with manual `Regenerate` action |
+| **10** | **Azure OpenAI 429 / transient API or render failure** | Worker retries with exponential backoff; if retries exhaust, persist failure reason and keep stored PDF intact for manual retry. | `Failed` + `Retry` button |

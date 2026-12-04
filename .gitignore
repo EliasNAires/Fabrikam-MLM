@@ -1,5 +1,5 @@
-domain-specs/
-docs/
+brief-material/
+AGENTS.md
 .env
 .env.*
 !.env.example
