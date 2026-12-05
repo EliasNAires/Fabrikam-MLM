@@ -80,11 +80,13 @@ sequenceDiagram
     Consultant->>Browser: Clicks Regenerate
     Browser->>Backend: Regenerate report
     Backend->>Database: Report status = queued
+    Backend->>Database: Load active template schema
     Backend->>Blob: Read stored PDF
     Backend->>AzureOpenAI: Extract fields (active template)
+    Backend->>Backend: Fill .docx (fresh Date & Prepared by email)
     alt Success
       Backend->>Blob: Replace .docx
-      Backend->>Database: Update Report, status = ready
+      Backend->>Database: Update Report (template_id, generated_by, generated_at), status = ready
     else Failure
       Backend->>Database: status = failed (old .docx kept)
     end
@@ -98,4 +100,3 @@ sequenceDiagram
 * **Pacing:** several CVs run at once, but the backend tracks tokens used in the last minute and only starts the next AI call when there is room. The per-minute token limit is a configuration setting, not hardcoded.
 * **Retries:** on a 429 the backend waits the time Azure suggests and retries; a file shows `Failed` after 3 tries.
 * **One vs. two AI calls per CV** (separate CV/language check vs. combined with extraction) will be decided by measuring tokens on the sample CVs.
-* **Comment edits** are not shown: they rebuild the `.docx` from stored data with no AI call.
