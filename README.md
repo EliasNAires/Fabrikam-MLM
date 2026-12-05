@@ -39,7 +39,7 @@ All authenticated users share read visibility across Positions so consultants ca
 
 ### How the Components Fit Together
 
-*Full Functional & Non-Functional Requirements, Permissions Matrix, and Edge-Case Decision Table live in [`docs/functional-spec.md`](docs/functional-spec.md). The data model lives in [`docs/erd.md`](docs/erd.md) and the processing flow in [`docs/sequence.md`](docs/sequence.md). The System Architecture Diagram is in progress.*
+*Full Functional & Non-Functional Requirements, Permissions Matrix, and Edge-Case Decision Table live in [`docs/functional-spec.md`](docs/functional-spec.md). The data model lives in [`docs/erd.md`](docs/erd.md) and the processing flow in [`docs/sequence.md`](docs/sequence.md). The System Architecture Diagram lives in [`docs/architecture.md`](docs/architecture.md).*
 
 ### Key Technical Decisions & Rationale
 
@@ -47,7 +47,10 @@ All authenticated users share read visibility across Positions so consultants ca
 * **Text-First PDF Extraction (with Vision Fallback):** Extract raw text and PDF metadata first rather than defaulting to base64 page images, keeping token consumption low and latency fast under the 10,000 TPM Azure OpenAI limit. Vision (`input_image`) is reserved strictly as a fallback when a PDF is scanned/image-only and yields near-empty text.
 * **CV & Language Check (`is_cv`, `is_english`):** Either a separate lightweight call (e.g., Microsoft Foundry's **Decisions API**, pending endpoint verification) before extraction, or combined with extraction in a single `/responses` call. The choice will be made by measuring tokens and latency on the sample CVs.
 * **Live Processing Experience as a Centerpiece:** Batch progress is where consultants spend their waiting time, so status changes are pushed live (Server-Sent Events) and shown stage by stage. The screen should impress when speed allows and never look broken in the worst case: progress only completes on real events, and files waiting for AI capacity say so explicitly (D15).
-* **Target Cloud Platform:** Microsoft Azure (**Azure Container Apps** + Infrastructure as Code), with strict server-side isolation of the Azure OpenAI endpoint and credentials.
+* **Document Pipeline (`pymupdf` + `python-docx`):** `pymupdf` performs fast text-first PDF extraction and native page-to-PNG rendering for scanned-PDF Vision fallback. `python-docx` treats each `.docx` template as a DOM-like XML tree—using an AI-generated anchor map (`TEMPLATE.schema`) to deep-copy the template's own XML nodes for repeating and nested lists, edit text runs in place without altering styling, and handle omitted lines or comment re-renders deterministically with zero LLM calls (D17).
+* **Backend (`FastAPI` + `SQLAlchemy 2.0` + `asyncpg`):** Async Python API on Uvicorn with SQLAlchemy 2.0 (`asyncpg`) and Alembic (initial migration generated at deployment). CPU-bound PDF and `.docx` work runs in worker threads (`asyncio.to_thread`). Batch concurrency uses an `asyncio.Queue` worker pool gated by an in-memory 60-second sliding-window token bucket (`OPENAI_TPM_LIMIT`), a 3-try `429` retry loop (`AsyncOpenAI(max_retries=0)`), and a single per-Position SSE stream (`fastapi.sse.EventSourceResponse`).
+* **Frontend (`Next.js` + `Tailwind CSS` + `shadcn/ui`):** Next.js (App Router, TypeScript) serves the interactive UI and acts as a thin Backend-for-Frontend proxy (`/api/*` → FastAPI) on a single domain without CORS complexity. Live status updates use the browser's native `EventSource` API.
+* **Azure Hosting & IaC (`Bicep`):** Two Azure Container Apps in one Environment (Next.js external ingress; FastAPI internal-only ingress fixed at 1 replica), Azure Database for PostgreSQL Flexible Server (`B1ms`), private Azure Blob Storage, Azure Key Vault, System-Assigned Managed Identity, and Azure Monitor / Application Insights, provisioned with Bicep.
 
 ### Core Workflows
 
@@ -156,14 +159,18 @@ stateDiagram-v2
 | **D14** | **When a Candidate is created** | Create the Candidate and its Report together, only when the report is generated successfully. Flagged and failed uploads are not saved. | The stored PDF is kept only for successful candidates (used for regeneration); `Process anyway` and `Retry` resend the file from the browser. |
 | **D15** | **Live processing experience** (batch progress is the centerpiece of the consultant's workflow) | The live status screen must impress when speed allows and never look broken in the worst case. Status changes are pushed live; real events move a file to its next stage, measured average times animate progress within a stage without ever showing it finished early, and files waiting for their turn show an explicit `Waiting for AI capacity` state. | Server-Sent Events from the backend; per-stage timing measured on sample CVs to drive the animation. |
 | **D16** | **Processing within the 10,000 TPM limit** | Run a single backend instance that keeps the job list and live statuses in memory, processes several CVs at once, and paces AI calls by tokens used in the last minute (steady progress instead of bursts). On a 429, wait the suggested time and retry; mark `Failed` after 3 tries. | No separate queue service; the instance count is fixed at one; the token limit is a configuration setting, so the same code runs faster on a larger quota. |
+| **D17** | **`.docx` template engine for unseen human-written templates** | Use `python-docx` as a DOM-like XML editor guided by an AI-generated anchor map (`TEMPLATE.schema`), rather than injecting templating syntax (`docxtpl`/Jinja2) into the Word file. | Preserves Fabrikam's exact formatting automatically by cloning the template's own XML nodes, handles arbitrary unseen layouts and nested lists, and keeps rendering and comment edits deterministic with zero LLM calls. |
+| **D18** | **Container topology & API exposure** | Deploy as two Azure Container Apps in one Environment: Next.js with external ingress proxying `/api/*`, and FastAPI with internal-only ingress (`minReplicas = maxReplicas = 1`). | Provides a single public HTTPS entry point, eliminates CORS configuration, and ensures the backend (holding the Azure OpenAI key) is never directly reachable from the internet. |
+| **D19** | **Authentication mechanism (Entra ID vs. seeded accounts)** | Use app-managed authentication with seeded Consultant/Manager accounts and signed `HttpOnly` cookies (enforced via FastAPI `Depends`), rather than Entra ID Easy Auth for the challenge. | Reviewers can test both roles immediately without tenant or MFA friction, native `EventSource` sends cookies automatically, and swapping to Container Apps Built-in Entra ID Auth in production only changes `get_current_user`. |
+| **D20** | **Secrets & Azure service access** | Use System-Assigned Managed Identity on the backend for Blob Storage access and Azure Key Vault secret references for `AZURE_OPENAI_API_KEY` and `DATABASE_URL`. | Eliminates static storage keys and keeps all sensitive credentials strictly server-side in Azure Key Vault. |
 
 ## 5. Deployment & Release Process
 
 *To be documented once infrastructure and CI/CD scaffolding are provisioned.*
 
-* **Hosting & Infrastructure:** *TBD (Target: Azure Container Apps + Managed PostgreSQL + Azure Blob Storage)*
-* **Authentication & Role Separation:** *TBD*
-* **Secrets Management:** *TBD (Server-side only; no client-side exposure)*
+* **Hosting & Infrastructure:** Provisioned via Bicep on Microsoft Azure: Azure Container Apps Environment (Next.js external ingress; FastAPI internal-only ingress fixed at 1 replica), Azure Database for PostgreSQL Flexible Server (`B1ms`), private Azure Blob Storage, Azure Key Vault, and Azure Monitor / Application Insights.
+* **Authentication & Role Separation:** App-managed login with seeded Consultant and Manager accounts, bcrypt password hashing, signed `HttpOnly` session cookies, and per-route role enforcement via FastAPI `Depends` (`get_current_user`, `require_manager`). Designed for a clean swap to Container Apps Built-in Entra ID Auth in production.
+* **Secrets Management:** Backend System-Assigned Managed Identity grants passwordless Blob Storage access (`Storage Blob Data Contributor`) and pulls `AZURE_OPENAI_API_KEY` and `DATABASE_URL` from Azure Key Vault via secret references (`Key Vault Secrets User`). Zero client-side credential exposure.
 * **Cost Considerations:** *TBD*
 * **How a Change Is Released:** *TBD*
 
