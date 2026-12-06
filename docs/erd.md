@@ -34,7 +34,7 @@ erDiagram
     uuid generated_by FK "prints user email as Prepared by"
     string status "ready queued extracting generating failed"
     json extracted_data "what the AI read from the CV"
-    int blank_field_count
+    json blank_fields "labels left blank (count = length)"
     string docx_file_path "blob"
     timestamp generated_at
   }
@@ -52,16 +52,16 @@ erDiagram
 
 * **Only successful work is saved.** A Candidate and its Report are created together once the first report is generated. Flagged and failed uploads, and template drafts under review, live only in the user's session.
 * **Saved `REPORT.status` covers regenerations only.** An existing report shows `queued` → `extracting` → `generating` → `ready`, or `failed` with a Retry action. The previous `.docx` and data stay in place until a regeneration succeeds. Failure reasons go to Application Insights, not the database.
-* **Computed on demand, never stored:** `Duplicate Warning` (same `full_name` within the Position).
+* **Computed on demand, never stored:** `Possible duplicate` matches (`duplicate_of[]`, same `full_name` within the Position) and `report_count` per Template version.
 
 ## Key Modeling Choices
 
 * **Candidate and Report are separate tables** (always 1:1) to mirror Fabrikam's own vocabulary.
 * **`TEMPLATE.schema` is JSON**, not a table of fields: templates contain lists and lists inside lists (e.g., Professional Career → companies → positions), and the schema is always read as a whole. Each field entry carries a permanent `key` (reused across versions when fields match so missing-field defaults carry over, D13), its `section`, its default missing-field rule, and an optional `lock` (`contact` | `manual` | `null`). The schema also records the template's `date_format` and any generator instructions written in the template (applied during extraction/rendering and stripped from output).
-* **`REPORT.generated_by`** records the user who ran the latest generation or regeneration so `Prepared by` always prints that consultant's email.
-* **`REPORT.extracted_data`** stores the structured JSON extracted for that report so the candidate detail view can display extracted values and highlight blank fields without re-parsing the `.docx`. It lives on Report because what gets extracted depends on the template used.
+* **`REPORT.generated_by`** records the user who ran the latest generation or regeneration so `Prepared by` always prints that consultant's email (`prepared_by_email` and `template_version` are returned in API responses via `USER` and `TEMPLATE` joins).
+* **`REPORT.extracted_data`** stores the structured JSON extracted for that report so extracted values remain inspectable without re-parsing the `.docx`. It lives on Report because what gets extracted depends on the template used.
 * **`CANDIDATE.full_name`** is always extracted, whatever the template asks for: it drives the duplicate check, the candidate list, and file names in the batch `.zip`.
-* **`blank_field_count`** is counted while rendering and stored, because it describes the file actually produced.
+* **`REPORT.blank_fields`** stores the list of field labels left blank during rendering because it describes the exact file produced; its length drives the `N blank field(s)` indicator and its entries are listed in the candidate detail sheet.
 
 ## Rules Not Visible in the Diagram
 
