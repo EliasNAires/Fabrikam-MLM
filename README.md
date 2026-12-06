@@ -180,7 +180,7 @@ cp frontend/.env.local.example frontend/.env.local
 ./dev.sh
 ```
 
-`./dev.sh` starts PostgreSQL 16 and Azurite (`compose.yaml`), syncs OpenAPI TypeScript types, and launches both apps: Frontend at `http://localhost:3000` and Backend health check at `http://localhost:8000/api/health`. For environment variables, resets, migrations, and dev workflows, see [`docs/local-setup.md`](docs/local-setup.md).
+`./dev.sh` starts PostgreSQL 16 and Azurite (`compose.yaml`), syncs OpenAPI TypeScript types, and launches both apps: Frontend at `http://localhost:3000` and Backend health check at `http://localhost:8000/api/health`. For environment variables, resets, migrations, dev workflows, and testing gates, see [`docs/local-setup.md`](docs/local-setup.md).
 
 ## 7. Trade-offs & Known Limitations
 

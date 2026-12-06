@@ -62,3 +62,13 @@ Root `.gitignore` blocks `.env`, `.env.local`, and all `*.pdf` / `*.docx` files 
   - Generate a revision: `cd backend && uv run alembic revision --autogenerate -m "description"`
 - **API contract type sync (`openapi-typescript` + `openapi-fetch`):** `./dev.sh` dumps FastAPI's OpenAPI spec to `backend/openapi.json` (gitignored, no server boot needed) and runs `npm --prefix frontend run gen:types` to regenerate `frontend/src/lib/api-types.d.ts` (never hand-edit). Frontend code calls the backend through the typed `openapi-fetch` client in `frontend/src/lib/api.ts`.
 - **Proxy & unbuffered SSE:** Standard `/api/:path*` requests proxy to FastAPI via `frontend/next.config.ts` rewrites (`BACKEND_URL`). Live status updates use a dedicated Next.js Route Handler at `frontend/src/app/api/positions/[id]/events/route.ts` that streams FastAPI's per-Position SSE endpoint without buffering (`Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`).
+
+## 5. Testing & Verification Gates
+
+- **Backend (`cd backend && uv run pytest`):** Uses `pytest`, `pytest-asyncio`, and `httpx` (dev dependencies managed via `uv`).
+  - *Unit tests:* Pure domain logic, document/template processing, rate-limiting/pacing rules, and edge-case rules.
+  - *API tests:* Route behavior, authentication, role permissions, and core workflows (using `MOCK_AI=true` where appropriate).
+- **Frontend (`cd frontend && npm test`):** Uses `vitest`, `@vitejs/plugin-react`, `jsdom`, `@testing-library/react`, and `@testing-library/jest-dom`.
+  - *Behavioral runtime tests only:* High-signal user-facing logic—runtime warnings/indicators, live status transitions, retry/override state handling, and role-based UI gating.
+- **Build & lint gates:** `cd frontend && npm run build` (strict TypeScript typecheck + ESLint) and `cd backend && uv run ruff check`.
+- **Out of scope:** Browser E2E automation (Playwright/Cypress), accessibility automation (`axe`), and brittle CSS/layout/component-internal assertions.
