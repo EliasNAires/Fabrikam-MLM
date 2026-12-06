@@ -44,6 +44,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   const [deletingPosition, setDeletingPosition] = useState(false);
   const [candidateToDelete, setCandidateToDelete] = useState<CandidateRow | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [sheetError, setSheetError] = useState<string | null>(null);
 
   // One live channel per Position. Progress moves only when an event arrives.
   useEffect(() => {
@@ -122,14 +123,14 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     void send([{ clientId: item.id, file: item.file, skipCheck }]);
   };
 
-  const regenerate = async (candidates: CandidateRow[]) => {
-    setActionError(null);
+  const regenerate = async (candidates: CandidateRow[], onError: (message: string | null) => void = setActionError) => {
+    onError(null);
     const ids = candidates.map((c) => c.id);
     setRegenIds((current) => (regenerating.length > 0 ? [...new Set([...current, ...ids])] : ids));
     try {
       await regenerateReports(position.id, ids);
     } catch (error) {
-      setActionError(reportError(error));
+      onError(reportError(error));
     }
   };
 
@@ -148,6 +149,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
         role={user.role}
         canRegenerateAll={outdated.length > 0}
         regenerating={regenerating.length > 0}
+        showUpload={!isEmpty}
         onUpload={upload}
         onRegenerateAll={() => regenerate(outdated)}
         onDelete={() => setDeletingPosition(true)}
@@ -198,14 +200,23 @@ export function PositionScreen({ positionId }: { positionId: string }) {
       <CandidateSheet
         position={position}
         candidate={openCandidate}
-        onClose={() => setOpenId(null)}
-        onRegenerate={(c) => regenerate([c])}
+        error={sheetError}
+        onClose={() => {
+          setOpenId(null);
+          setSheetError(null);
+        }}
+        onRegenerate={(c) => regenerate([c], setSheetError)}
         onUploadNewerCv={async (c, file) => {
+          if (!file.name.toLowerCase().endsWith(".pdf")) {
+            setSheetError(`Only PDF CVs can be uploaded. Skipped: ${file.name}`);
+            return;
+          }
+          setSheetError(null);
           setRegenIds((current) => (regenerating.length > 0 ? [...current, c.id] : [c.id]));
           try {
             await replaceCv(position.id, c.id, file);
           } catch (error) {
-            setActionError(reportError(error));
+            setSheetError(reportError(error));
           }
         }}
       />

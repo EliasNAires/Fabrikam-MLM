@@ -313,6 +313,8 @@ export async function uploadTemplate(file: File): Promise<TemplateDraft> {
     versionNumber: Math.max(...store.templates.map((t) => t.versionNumber)) + 1,
     fileName: file.name,
     activeVersionNumber: activeTemplate().versionNumber,
+    dateFormat: "D MMMM YYYY",
+    instructions: [],
     fields,
     activeFields: sampleActiveFields,
     droppedLabels: sampleActiveFields.filter((f) => !matched.has(f.key)).map((f) => f.label),

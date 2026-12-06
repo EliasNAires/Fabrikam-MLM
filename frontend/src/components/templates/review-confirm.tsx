@@ -34,6 +34,8 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
 
   const toCheck = fields.filter((f) => f.matchKind === "suggested" && !checked.has(f.key)).length;
   const count = (kind: DraftField["matchKind"]) => draft.fields.filter((f) => f.matchKind === kind).length;
+  const matchedKeys = new Set(fields.map((f) => f.matchedKey).filter(Boolean));
+  const droppedLabels = draft.activeFields.filter((f) => !matchedKeys.has(f.key)).map((f) => f.label);
 
   const update = (key: string, change: Partial<DraftField>) =>
     setFields((current) => current.map((f) => (f.key === key ? { ...f, ...change } : f)));
@@ -52,10 +54,22 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
 
       <Alert className="mt-5 border-primary-soft-border bg-primary-soft">
         <Info className="text-primary" strokeWidth={1.8} />
-        <AlertDescription className="text-foreground">
-          Check that each field matches the right field from v{draft.activeVersionNumber}, then choose what a report
-          does when a CV doesn&apos;t include it. Instructions written in the template (e.g. &quot;list education oldest
-          first&quot;) are applied and never printed.
+        <AlertDescription className="space-y-1.5 text-foreground">
+          <p>
+            Check that each field matches the right field from v{draft.activeVersionNumber}, then choose what a report
+            does when a CV doesn&apos;t include it.
+            {draft.dateFormat && (
+              <>
+                {" "}
+                Cover date format: <span className="font-medium">{draft.dateFormat}</span>.
+              </>
+            )}
+          </p>
+          {draft.instructions.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              Template instructions (applied during generation and never printed): {draft.instructions.join(" · ")}
+            </p>
+          )}
         </AlertDescription>
       </Alert>
 
@@ -66,8 +80,8 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
             <Badge tone="warning">{count("suggested")} to check</Badge>
             <Badge tone="info">{count("new")} new</Badge>
           </div>
-          {draft.droppedLabels.length > 0 && (
-            <p className="text-xs text-muted-foreground">Not in the new template: {draft.droppedLabels.join(", ")}</p>
+          {droppedLabels.length > 0 && (
+            <p className="text-xs text-muted-foreground">Not in the new template: {droppedLabels.join(", ")}</p>
           )}
         </div>
         <Table>
@@ -88,7 +102,13 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
                 activeVersion={draft.activeVersionNumber}
                 checked={checked.has(field.key)}
                 onMatch={(matchedKey) => {
-                  update(field.key, { matchedKey });
+                  const matchedActive = matchedKey
+                    ? draft.activeFields.find((option) => option.key === matchedKey)
+                    : undefined;
+                  update(
+                    field.key,
+                    matchedActive && !field.lock ? { matchedKey, rule: matchedActive.rule } : { matchedKey },
+                  );
                   setChecked((current) => new Set(current).add(field.key));
                 }}
                 onRule={(rule) => update(field.key, { rule })}
@@ -127,7 +147,7 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
               setSaving(true);
               setSaveError(null);
               try {
-                await onConfirm({ ...draft, fields });
+                await onConfirm({ ...draft, fields, droppedLabels });
               } catch (failure) {
                 setSaveError(failure instanceof Error ? failure.message : "Couldn't save the template. Try again.");
               } finally {

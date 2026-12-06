@@ -1,6 +1,6 @@
 "use client";
 
-import { TriangleAlert, Upload } from "lucide-react";
+import { Loader2, TriangleAlert, Upload } from "lucide-react";
 import { useState } from "react";
 import { useFilePicker } from "@/components/file-picker";
 import { toast } from "sonner";
@@ -13,7 +13,6 @@ import { ReviewConfirm } from "@/components/templates/review-confirm";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -53,9 +52,10 @@ export function TemplatesScreen() {
 function ManageTemplates() {
   const { reportError } = useSession();
   const { data: versions, error: loadError, reload } = useResource(listTemplates, reportError);
-  const [actionError, setActionError] = useState<string | null>(null);
   const [upload, setUpload] = useState<UploadState>({ kind: "idle" });
   const [toReactivate, setToReactivate] = useState<TemplateVersion | null>(null);
+  const [reactivating, setReactivating] = useState(false);
+  const [reactivateError, setReactivateError] = useState<string | null>(null);
 
   // The draft only lives in this tab until it's confirmed.
   useLeaveGuard(upload.kind === "draft", "Leave this page? The template draft isn't saved and will be lost.");
@@ -73,7 +73,7 @@ function ManageTemplates() {
 
   if (upload.kind === "draft") {
     return (
-      <AppShell breadcrumbs={[{ label: "Report templates", href: "/templates" }, { label: `v${upload.draft.versionNumber} draft` }]}>
+      <AppShell breadcrumbs={[{ label: "Report templates" }, { label: `v${upload.draft.versionNumber} draft` }]}>
         <ReviewConfirm
           draft={upload.draft}
           onCancel={() => setUpload({ kind: "idle" })}
@@ -114,12 +114,6 @@ function ManageTemplates() {
           />
         )}
 
-        {actionError && (
-          <Alert className="border-danger-border bg-danger-bg text-danger">
-            <TriangleAlert strokeWidth={1.8} />
-            <AlertDescription className="text-danger">{actionError}</AlertDescription>
-          </Alert>
-        )}
         {loadError ? (
           <Alert className="border-danger-border bg-danger-bg text-danger">
             <TriangleAlert strokeWidth={1.8} />
@@ -140,7 +134,15 @@ function ManageTemplates() {
         </p>
       </div>
 
-      <AlertDialog open={toReactivate !== null} onOpenChange={(open) => !open && setToReactivate(null)}>
+      <AlertDialog
+        open={toReactivate !== null}
+        onOpenChange={(open) => {
+          if (!open && !reactivating) {
+            setToReactivate(null);
+            setReactivateError(null);
+          }
+        }}
+      >
         <AlertDialogContent className="sm:max-w-[480px]">
           <AlertDialogHeader className="text-left">
             <AlertDialogTitle className="text-lg">Make v{toReactivate?.versionNumber} the active template?</AlertDialogTitle>
@@ -149,22 +151,34 @@ function ManageTemplates() {
               stay as they are.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {reactivateError && (
+            <p role="alert" className="text-xs text-danger">
+              {reactivateError}
+            </p>
+          )}
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
+            <AlertDialogCancel disabled={reactivating}>Cancel</AlertDialogCancel>
+            <Button
+              disabled={reactivating}
               onClick={async () => {
                 if (!toReactivate) return;
+                setReactivating(true);
+                setReactivateError(null);
                 try {
                   await reactivateTemplate(toReactivate.id);
                   toast.success(`Template v${toReactivate.versionNumber} is now active`);
+                  setToReactivate(null);
                   reload();
                 } catch (error) {
-                  setActionError(reportError(error));
+                  setReactivateError(reportError(error));
+                } finally {
+                  setReactivating(false);
                 }
               }}
             >
+              {reactivating && <Loader2 className="animate-spin" />}
               Make v{toReactivate?.versionNumber} active
-            </AlertDialogAction>
+            </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

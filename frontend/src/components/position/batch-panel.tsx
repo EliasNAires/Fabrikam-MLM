@@ -52,7 +52,14 @@ export function BatchPanel({ batch, onOpenCandidate, onResend, onDiscard }: Batc
             <>
               <p className="text-sm font-semibold">Processing {plural(summary.total, "CV")}</p>
               <p className="text-xs text-muted-foreground">
-                {summary.ready} ready · {summary.flagged + summary.failed} flagged · {summary.inProgress} in progress
+                {[
+                  `${summary.ready} ready`,
+                  summary.flagged > 0 && `${summary.flagged} flagged`,
+                  summary.failed > 0 && `${summary.failed} failed`,
+                  `${summary.inProgress} in progress`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </p>
             </>
           )}

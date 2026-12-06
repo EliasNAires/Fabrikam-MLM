@@ -15,6 +15,8 @@ interface PositionHeaderProps {
   /** Some reports were made with an older template: offer Regenerate all. */
   canRegenerateAll: boolean;
   regenerating: boolean;
+  /** Hidden while the empty-state dropzone is already on screen. */
+  showUpload: boolean;
   onUpload: (files: File[]) => void;
   onRegenerateAll: () => void;
   onDelete: () => void;
@@ -25,6 +27,7 @@ export function PositionHeader({
   role,
   canRegenerateAll,
   regenerating,
+  showUpload,
   onUpload,
   onRegenerateAll,
   onDelete,
@@ -56,8 +59,8 @@ export function PositionHeader({
               Download all (.zip)
             </Button>
           )}
-          {/* The empty state's dropzone is the one main action until the first CV arrives. */}
-          {position.candidateCount > 0 && (
+          {/* The empty state's dropzone is the one main action until a CV or batch is shown. */}
+          {showUpload && (
             <Button onClick={picker.open}>
               <Upload strokeWidth={1.8} />
               Upload CVs

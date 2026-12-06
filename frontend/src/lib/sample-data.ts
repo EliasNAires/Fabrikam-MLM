@@ -1,6 +1,6 @@
 // Fictional, real-shaped records that back lib/data.ts until the API endpoints exist.
 // No real candidate data: every name and company here is invented.
-import type { CandidateRow, DraftField, TemplateVersion, User } from "./types";
+import type { CandidateRow, DraftField, MissingRule, TemplateVersion, User } from "./types";
 
 export const sampleUsers: User[] = [
   { id: "u-clara", email: "clara.whitfield@fabrikam.example", name: "Clara Whitfield", role: "consultant" },
@@ -97,19 +97,19 @@ export const sampleTemplates: TemplateVersion[] = [
 ];
 
 /** Fields of the active version, used to build a sample draft for any uploaded .docx. */
-export const sampleActiveFields = [
-  { key: "f-name", label: "Candidate name" },
-  { key: "f-email", label: "Email" },
-  { key: "f-phone", label: "Phone" },
-  { key: "f-position", label: "Current position" },
-  { key: "f-nationality", label: "Nationality" },
-  { key: "f-dob", label: "Date of birth" },
-  { key: "f-family", label: "Family status" },
-  { key: "f-languages", label: "Languages" },
-  { key: "f-education", label: "Education" },
-  { key: "f-career", label: "Professional career" },
-  { key: "f-courses", label: "Courses & certifications" },
-  { key: "f-comments", label: "Comments" },
+export const sampleActiveFields: { key: string; label: string; rule: MissingRule }[] = [
+  { key: "f-name", label: "Candidate name", rule: "leave_blank" },
+  { key: "f-email", label: "Email", rule: "leave_blank" },
+  { key: "f-phone", label: "Phone", rule: "leave_blank" },
+  { key: "f-position", label: "Current position", rule: "leave_blank" },
+  { key: "f-nationality", label: "Nationality", rule: "remove_line" },
+  { key: "f-dob", label: "Date of birth", rule: "leave_blank" },
+  { key: "f-family", label: "Family status", rule: "remove_line" },
+  { key: "f-languages", label: "Languages", rule: "leave_blank" },
+  { key: "f-education", label: "Education", rule: "remove_line" },
+  { key: "f-career", label: "Professional career", rule: "leave_blank" },
+  { key: "f-courses", label: "Courses & certifications", rule: "remove_line" },
+  { key: "f-comments", label: "Comments", rule: "leave_blank" },
 ];
 
 export const sampleDraftFields: DraftField[] = [

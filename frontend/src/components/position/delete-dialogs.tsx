@@ -31,7 +31,8 @@ function useConfirmAction(action: () => Promise<void>) {
       setRunning(false);
     }
   };
-  return { running, error, run };
+  const reset = () => setError(null);
+  return { running, error, run, reset };
 }
 
 function InlineError({ message }: { message: string | null }) {
@@ -53,11 +54,14 @@ interface DeletePositionDialogProps {
 /** Manager only. `onConfirm` rejects with a displayable message on failure. Type-to-confirm, because the cascade wipes every CV and report of the Position. */
 export function DeletePositionDialog({ open, position, onOpenChange, onConfirm }: DeletePositionDialogProps) {
   const [typed, setTyped] = useState("");
-  const { running: deleting, error, run } = useConfirmAction(onConfirm);
+  const { running: deleting, error, run, reset } = useConfirmAction(onConfirm);
   const matches = typed.trim() === position.jobTitle;
 
   const close = (next: boolean) => {
-    if (!next) setTyped("");
+    if (!next) {
+      setTyped("");
+      reset();
+    }
     onOpenChange(next);
   };
 
@@ -117,9 +121,15 @@ export function DeleteCandidateDialog({
   onOpenChange: (open: boolean) => void;
   onConfirm: () => Promise<void>;
 }) {
-  const { running: deleting, error, run } = useConfirmAction(onConfirm);
+  const { running: deleting, error, run, reset } = useConfirmAction(onConfirm);
   return (
-    <AlertDialog open={candidateName !== null} onOpenChange={onOpenChange}>
+    <AlertDialog
+      open={candidateName !== null}
+      onOpenChange={(next) => {
+        if (!next) reset();
+        onOpenChange(next);
+      }}
+    >
       <AlertDialogContent className="sm:max-w-[440px]">
         <AlertDialogHeader className="text-left">
           <AlertDialogTitle className="text-lg">Delete {candidateName}?</AlertDialogTitle>

@@ -24,6 +24,22 @@ describe("Delete position (type-to-confirm)", () => {
     await userEvent.click(deleteButton);
     expect(onConfirm).toHaveBeenCalledOnce();
   });
+  it("clears a prior error when closed and reopened", async () => {
+    const onConfirm = vi.fn().mockRejectedValue(new Error("Server busy"));
+    const onOpenChange = vi.fn();
+    const { rerender } = render(
+      <DeletePositionDialog open position={position} onOpenChange={onOpenChange} onConfirm={onConfirm} />,
+    );
+
+    await userEvent.type(screen.getByLabelText(/type chief financial officer to confirm/i), "Chief Financial Officer");
+    await userEvent.click(screen.getByRole("button", { name: "Delete position" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Server busy");
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    rerender(<DeletePositionDialog open={false} position={position} onOpenChange={onOpenChange} onConfirm={onConfirm} />);
+    rerender(<DeletePositionDialog open position={position} onOpenChange={onOpenChange} onConfirm={onConfirm} />);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
 });
 
 const draft: TemplateDraft = {
@@ -31,12 +47,14 @@ const draft: TemplateDraft = {
   versionNumber: 4,
   fileName: "Fabrikam Candidate Report 2027.docx",
   activeVersionNumber: 3,
+  dateFormat: "D MMMM YYYY",
+  instructions: ["List education oldest first"],
   activeFields: [
-    { key: "f-email", label: "Email" },
-    { key: "f-position", label: "Current position" },
-    { key: "f-education", label: "Education" },
-    { key: "f-comments", label: "Comments" },
-    { key: "f-family", label: "Family status" },
+    { key: "f-email", label: "Email", rule: "leave_blank" },
+    { key: "f-position", label: "Current position", rule: "leave_blank" },
+    { key: "f-education", label: "Education", rule: "remove_line" },
+    { key: "f-comments", label: "Comments", rule: "leave_blank" },
+    { key: "f-family", label: "Family status", rule: "remove_line" },
   ],
   droppedLabels: ["Family status"],
   fields: [
@@ -84,6 +102,24 @@ describe("Review & confirm a template draft", () => {
     const confirmed: TemplateDraft = onConfirm.mock.calls[0][0];
     expect(confirmed.fields.find((f) => f.key === "d-notice")?.rule).toBe("remove_line");
     expect(confirmed.fields.find((f) => f.key === "f-email")?.rule).toBe("leave_blank");
+  });
+
+  it("surfaces detected date format and generator instructions", () => {
+    render(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByText("D MMMM YYYY")).toBeInTheDocument();
+    expect(screen.getByText(/List education oldest first/)).toBeInTheDocument();
+  });
+
+  it("carries over the active field's rule and updates dropped labels on rematch", async () => {
+    render(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByText("Not in the new template: Family status")).toBeInTheDocument();
+    expect(within(rowFor("Notice period")).getByRole("radio", { name: "Keep blank" })).toBeChecked();
+
+    await userEvent.click(within(rowFor("Notice period")).getByRole("combobox"));
+    await userEvent.click(screen.getByRole("option", { name: "Family status" }));
+
+    expect(within(rowFor("Notice period")).getByRole("radio", { name: "Remove line" })).toBeChecked();
+    expect(screen.queryByText(/Not in the new template:/)).not.toBeInTheDocument();
   });
 
   it("cancels and keeps the active version", async () => {

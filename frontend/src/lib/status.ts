@@ -34,7 +34,7 @@ export function jobStatusView(job: JobState): StatusView {
         : { label: "Not in English", tone: "warning", dot: true, stage: null, reason: "The CV isn't in English" };
     case "failed":
       return {
-        label: "Couldn't read this file",
+        label: "Couldn't read",
         tone: "danger",
         dot: true,
         stage: null,

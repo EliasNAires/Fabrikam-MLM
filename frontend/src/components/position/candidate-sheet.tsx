@@ -1,9 +1,10 @@
 "use client";
 
-import { Download, RefreshCw, Upload } from "lucide-react";
+import { Download, RefreshCw, TriangleAlert, Upload } from "lucide-react";
 import { useFilePicker } from "@/components/file-picker";
 import { FileIcon } from "@/components/file-icon";
 import { StatusBadge } from "@/components/kit";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -15,13 +16,14 @@ import type { CandidateRow, PositionDetail } from "@/lib/types";
 interface CandidateSheetProps {
   position: PositionDetail;
   candidate: CandidateRow | null;
+  error?: string | null;
   onClose: () => void;
   onUploadNewerCv: (candidate: CandidateRow, file: File) => void;
   onRegenerate: (candidate: CandidateRow) => void;
 }
 
 /** Screen 06. Download is the one main action; comments are written in Word, not here. */
-export function CandidateSheet({ position, candidate, onClose, onUploadNewerCv, onRegenerate }: CandidateSheetProps) {
+export function CandidateSheet({ position, candidate, error, onClose, onUploadNewerCv, onRegenerate }: CandidateSheetProps) {
   const picker = useFilePicker({
     accept: ".pdf",
     onFiles: ([file]) => candidate && file && onUploadNewerCv(candidate, file),
@@ -45,6 +47,12 @@ export function CandidateSheet({ position, candidate, onClose, onUploadNewerCv, 
             </SheetHeader>
 
             <div className="flex-1 space-y-6 overflow-y-auto px-7 py-5">
+              {error && (
+                <Alert className="border-danger-border bg-danger-bg text-danger">
+                  <TriangleAlert strokeWidth={1.8} />
+                  <AlertDescription className="text-danger">{error}</AlertDescription>
+                </Alert>
+              )}
               <div className="flex items-center gap-3 rounded-lg border p-3.5">
                 <FileIcon type="docx" />
                 <div className="min-w-0 flex-1">

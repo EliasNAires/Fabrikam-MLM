@@ -80,9 +80,13 @@ export interface TemplateDraft {
   versionNumber: number;
   fileName: string;
   activeVersionNumber: number;
+  /** Detected cover date format from the template (e.g. "D MMMM YYYY"), or null if none. */
+  dateFormat: string | null;
+  /** Generator instructions detected in the template (applied during generation, never printed). */
+  instructions: string[];
   fields: DraftField[];
-  /** Fields of the active version, offered in the match picker. */
-  activeFields: { key: string; label: string }[];
+  /** Fields of the active version, offered in the match picker (with their saved rules). */
+  activeFields: { key: string; label: string; rule: MissingRule }[];
   /** Active-version fields with no match in the draft. */
   droppedLabels: string[];
 }

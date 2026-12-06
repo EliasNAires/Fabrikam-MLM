@@ -40,7 +40,7 @@ describe("upload job status → UI", () => {
       reason: "The CV isn't in English",
     });
     expect(jobStatusView({ kind: "failed" })).toMatchObject({
-      label: "Couldn't read this file",
+      label: "Couldn't read",
       tone: "danger",
       dot: true,
       stage: null,
