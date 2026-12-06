@@ -1,0 +1,64 @@
+# Local Development Setup
+
+Day-2 reference for running, configuring, and resetting the **Fabrikam Candidate Report Generator** locally. For system architecture and specs, see [`README.md`](../README.md), [`architecture.md`](architecture.md), [`erd.md`](erd.md), and [`sequence.md`](sequence.md).
+
+## 1. Prerequisites & Quickstart
+
+**Required tools:** Docker (with Compose v2), [`uv`](https://docs.astral.sh/uv/) (Python package & virtualenv manager), and Node.js (`npm`).
+
+```bash
+cp .env.example .env
+cp frontend/.env.local.example frontend/.env.local
+./dev.sh
+```
+
+`./dev.sh` starts local stateful services (`docker compose up -d`), regenerates frontend API types from FastAPI's OpenAPI schema, and runs both servers together (`Ctrl+C` stops both):
+
+- **Frontend (Next.js):** `http://localhost:3000`
+- **Backend (FastAPI):** `http://localhost:8000`
+- **Health check:** `http://localhost:8000/api/health` (and proxied at `http://localhost:3000/api/health`) — verifies PostgreSQL (`SELECT 1`) and ensures the Azurite blob container exists.
+
+## 2. Local Stateful Services (`compose.yaml`)
+
+`compose.yaml` runs two stateful containers backed by named volumes (`postgres_data` and `azurite_data`):
+
+| Service | Image | Port | Notes |
+| :--- | :--- | :--- | :--- |
+| `postgres` | `postgres:16-alpine` | `5432` | DB `fabrikam`, user `fabrikam`, `pg_isready` healthcheck |
+| `azurite` | `mcr.microsoft.com/azure-storage/azurite` | `10000` | Blob emulator launched with `--skipApiVersionCheck` to prevent Azure SDK version-mismatch errors |
+
+- **Start / stop (preserve data):** `docker compose up -d` / `docker compose down`
+- **Clean reset (wipe DB & blobs together):** `docker compose down -v`
+
+## 3. Configuration & Dev/Prod Parity
+
+Environment behavior is strictly env-var driven—no `if dev:` branches in business logic:
+
+- **Root `.env` (gitignored, template in `.env.example`):** Single source of truth for Docker Compose and FastAPI (`pydantic-settings` fails fast on missing values).
+- **`frontend/.env.local` (gitignored, template in `frontend/.env.local.example`):** Single line `BACKEND_URL=http://localhost:8000` (server-side only; never `NEXT_PUBLIC_`).
+
+| Variable | Local Default | Azure Production | Purpose |
+| :--- | :--- | :--- | :--- |
+| `DATABASE_URL` | `postgresql+asyncpg://fabrikam:...@localhost:5432/fabrikam` | Key Vault secret (PostgreSQL Flexible Server) | Async SQLAlchemy connection |
+| `AZURE_STORAGE_CONNECTION_STRING` | `UseDevelopmentStorage=true` | *(unset)* | Local Azurite auth |
+| `AZURE_STORAGE_ACCOUNT_URL` | *(unset)* | `https://<account>.blob.core.windows.net` | Managed Identity (`DefaultAzureCredential`) in Azure |
+| `AZURE_STORAGE_CONTAINER` | `fabrikam-files` | `fabrikam-files` | Private container for CVs, templates, and reports |
+| `MOCK_AI` | `true` | `false` | Uses local mock AI adapter instead of burning the 10k TPM quota |
+| `AZURE_OPENAI_*` / `OPENAI_TPM_LIMIT` | Placeholder / `10000` | Endpoint, Key Vault secret, deployment, TPM limit | Server-side Azure OpenAI `/responses` API (`store: false`) |
+| `SESSION_SECRET` | Dev random string | Key Vault secret | Signs `HttpOnly` session cookies (`itsdangerous`) |
+| `COOKIE_SECURE` | `false` (HTTP) | `true` (HTTPS) | Cookie `Secure` attribute parity |
+| `BACKEND_URL` | `http://localhost:8000` | Internal Container App FQDN | Server-side Next.js → FastAPI proxy target |
+
+### PII & Secret `.gitignore` Guardrails
+
+Root `.gitignore` blocks `.env`, `.env.local`, and all `*.pdf` / `*.docx` files repo-wide so sample CVs, templates, and generated reports can never be committed accidentally.
+
+## 4. Key Dev Workflows
+
+- **Python dependencies (`uv`):** Managed via `backend/pyproject.toml` and `backend/uv.lock`. Run backend commands with `cd backend && uv run <cmd>` (e.g., `uv run pytest`, `uv run ruff check`).
+- **Database migrations (`alembic`):** Async SQLAlchemy (`asyncpg`) migrations live in `backend/alembic/`.
+  - Check status: `cd backend && uv run alembic current`
+  - Apply migrations: `cd backend && uv run alembic upgrade head`
+  - Generate a revision: `cd backend && uv run alembic revision --autogenerate -m "description"`
+- **API contract type sync (`openapi-typescript` + `openapi-fetch`):** `./dev.sh` dumps FastAPI's OpenAPI spec to `backend/openapi.json` (gitignored, no server boot needed) and runs `npm --prefix frontend run gen:types` to regenerate `frontend/src/lib/api-types.d.ts` (never hand-edit). Frontend code calls the backend through the typed `openapi-fetch` client in `frontend/src/lib/api.ts`.
+- **Proxy & unbuffered SSE:** Standard `/api/:path*` requests proxy to FastAPI via `frontend/next.config.ts` rewrites (`BACKEND_URL`). Live status updates use a dedicated Next.js Route Handler at `frontend/src/app/api/positions/[id]/events/route.ts` that streams FastAPI's per-Position SSE endpoint without buffering (`Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`).

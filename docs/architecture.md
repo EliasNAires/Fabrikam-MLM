@@ -16,7 +16,7 @@ flowchart TB
 
         PG[("Azure Database for PostgreSQL<br/>Flexible Server (B1ms)<br/>SQLAlchemy 2.0 + asyncpg")]
         Blob[("Azure Blob Storage<br/>Private Container<br/>CV PDFs · Templates · Reports")]
-        KV["Azure Key Vault<br/>AZURE_OPENAI_API_KEY<br/>DATABASE_URL"]
+        KV["Azure Key Vault<br/>AZURE_OPENAI_API_KEY<br/>DATABASE_URL · SESSION_SECRET"]
         Monitor["Azure Monitor /<br/>Application Insights"]
     end
 
