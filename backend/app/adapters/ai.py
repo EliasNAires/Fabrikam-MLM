@@ -46,7 +46,7 @@ class AzureOpenAIClient:
         input_text: str,
         schema: dict[str, Any],
     ) -> dict[str, Any]:
-        raise NotImplementedError("Structured /responses extraction is implemented in Task 06.")
+        raise NotImplementedError("Structured /responses extraction is not yet implemented.")
 
 
 def create_ai_client(settings: Settings) -> AIClient:

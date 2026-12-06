@@ -29,6 +29,14 @@ def test_settings_fails_fast_when_required_vars_missing() -> None:
         Settings(_env_file=None)  # type: ignore[call-arg]
 
 
+def test_settings_fails_fast_when_mock_ai_disabled_without_openai_credentials() -> None:
+    with pytest.raises(ValidationError, match="AZURE_OPENAI"):
+        Settings(
+            _env_file=None,
+            **_base_env(MOCK_AI="false", AZURE_OPENAI_API_KEY=""),
+        )  # type: ignore[arg-type]
+
+
 def test_settings_loads_valid_values() -> None:
     settings = Settings(_env_file=None, **_base_env())  # type: ignore[arg-type]
     assert settings.azure_storage_container == "fabrikam-files"

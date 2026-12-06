@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
@@ -27,6 +28,16 @@ class Settings(BaseSettings):
 
     session_secret: str
     cookie_secure: bool = False
+
+    @model_validator(mode="after")
+    def _validate_ai_credentials(self) -> "Settings":
+        if not self.mock_ai and (
+            not self.azure_openai_endpoint or not self.azure_openai_api_key
+        ):
+            raise ValueError(
+                "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY are required when MOCK_AI=false."
+            )
+        return self
 
 
 @lru_cache(maxsize=1)

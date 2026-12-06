@@ -1,6 +1,7 @@
 # Secrets, agent instructions & PII / sample data
 local-docs/
 AGENTS.md
+amendments/
 brief-material/
 tmp-preview/
 .env
