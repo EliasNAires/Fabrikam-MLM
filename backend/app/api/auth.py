@@ -42,6 +42,16 @@ class UserResponse(BaseModel):
         )
 
 
+def _cookie_options(settings: Settings) -> dict[str, object]:
+    return {
+        "key": SESSION_COOKIE_NAME,
+        "path": "/",
+        "httponly": True,
+        "samesite": "lax",
+        "secure": settings.cookie_secure,
+    }
+
+
 @router.post("/login", response_model=UserResponse)
 async def login(
     payload: LoginRequest,
@@ -59,13 +69,9 @@ async def login(
 
     token = create_session_token(user.id, secret=settings.session_secret)
     response.set_cookie(
-        key=SESSION_COOKIE_NAME,
         value=token,
         max_age=SESSION_MAX_AGE_SECONDS,
-        httponly=True,
-        samesite="lax",
-        secure=settings.cookie_secure,
-        path="/",
+        **_cookie_options(settings),  # type: ignore[arg-type]
     )
     return UserResponse.from_model(user)
 
@@ -76,13 +82,7 @@ async def logout(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> Response:
     response.status_code = status.HTTP_204_NO_CONTENT
-    response.delete_cookie(
-        key=SESSION_COOKIE_NAME,
-        path="/",
-        httponly=True,
-        samesite="lax",
-        secure=settings.cookie_secure,
-    )
+    response.delete_cookie(**_cookie_options(settings))  # type: ignore[arg-type]
     return response
 
 

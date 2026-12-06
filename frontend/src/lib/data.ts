@@ -177,6 +177,21 @@ export async function getPosition(id: string): Promise<PositionDetail> {
   return mapPositionDetail(data!);
 }
 
+export async function updatePosition(
+  id: string,
+  input: { jobTitle?: string; hiringCompany?: string },
+): Promise<PositionSummary> {
+  const { data, response, error } = await api.PATCH("/api/positions/{position_id}", {
+    params: { path: { position_id: id } },
+    body: {
+      ...(input.jobTitle !== undefined ? { job_title: input.jobTitle } : {}),
+      ...(input.hiringCompany !== undefined ? { hiring_company: input.hiringCompany } : {}),
+    },
+  });
+  assertOk(response, error, "Unable to update position.");
+  return mapPositionSummary(data!);
+}
+
 /** Manager only. Deletes the Position, its candidates, CVs and reports. */
 export async function deletePosition(id: string): Promise<void> {
   const { response, error } = await api.DELETE("/api/positions/{position_id}", {

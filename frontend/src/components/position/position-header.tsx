@@ -34,10 +34,14 @@ export function PositionHeader({
 }: PositionHeaderProps) {
   const picker = useFilePicker({ accept: ".pdf", multiple: true, onFiles: onUpload });
   const hasReports = position.readyCount > 0;
+  const templateHint =
+    position.activeTemplateVersion > 0
+      ? `New reports use template v${position.activeTemplateVersion}`
+      : "No active template yet";
   return (
     <PageHeader
       title={position.jobTitle}
-      description={`${position.hiringCompany} · ${plural(position.candidateCount, "candidate")} · New reports use template v${position.activeTemplateVersion}`}
+      description={`${position.hiringCompany} · ${plural(position.candidateCount, "candidate")} · ${templateHint}`}
       actions={
         <>
           {(canRegenerateAll || regenerating) && (

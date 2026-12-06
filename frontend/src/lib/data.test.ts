@@ -8,6 +8,7 @@ import {
   SessionExpiredError,
   signIn,
   signOut,
+  updatePosition,
 } from "./data";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -217,5 +218,26 @@ describe("frontend data seam (auth & positions)", () => {
     await expect(deletePosition("p-1")).resolves.toBeUndefined();
     await expect(deletePosition("p-1")).rejects.toBeInstanceOf(SessionExpiredError);
     await expect(deletePosition("p-1")).rejects.toThrow("Manager role required.");
+  });
+
+  it("updatePosition patches snake_case fields and maps PositionSummary", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      jsonResponse({
+        id: "p-1",
+        job_title: "Group CFO",
+        hiring_company: "Halden Maritime Group",
+        created_at: "2026-12-06T10:00:00Z",
+        created_by_name: "Clara Whitfield",
+        candidate_count: 2,
+        ready_count: 1,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const updated = await updatePosition("p-1", { jobTitle: "Group CFO" });
+    expect(updated.jobTitle).toBe("Group CFO");
+    const request = fetchMock.mock.calls[0]?.[0] as Request;
+    expect(request.method).toBe("PATCH");
+    expect(await request.json()).toEqual({ job_title: "Group CFO" });
   });
 });

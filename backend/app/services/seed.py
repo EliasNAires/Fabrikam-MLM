@@ -1,11 +1,11 @@
 import asyncio
-import os
 from dataclasses import dataclass
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.db import dispose_engine, get_session_factory
+from app.config import get_settings
 from app.models import User
 from app.services.auth import hash_password, normalize_email
 
@@ -42,7 +42,7 @@ async def seed_users(
     session: AsyncSession,
     default_password: str | None = None,
 ) -> list[User]:
-    password = default_password or os.environ.get("SEED_DEFAULT_PASSWORD", DEFAULT_SEED_PASSWORD)
+    password = default_password or get_settings().seed_default_password
     created: list[User] = []
     for account in SEED_ACCOUNTS:
         email = normalize_email(account.email)

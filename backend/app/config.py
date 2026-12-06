@@ -28,6 +28,7 @@ class Settings(BaseSettings):
 
     session_secret: str
     cookie_secure: bool = False
+    seed_default_password: str = "fabrikam-dev"
 
     @model_validator(mode="after")
     def _validate_ai_credentials(self) -> "Settings":

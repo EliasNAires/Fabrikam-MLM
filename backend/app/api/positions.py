@@ -151,6 +151,13 @@ def _to_candidate_rows(candidates: list[Candidate]) -> list[CandidateRowResponse
     return rows
 
 
+def _position_summary_options() -> tuple[Any, ...]:
+    return (
+        selectinload(Position.creator),
+        selectinload(Position.candidates).selectinload(Candidate.report),
+    )
+
+
 @router.get("", response_model=list[PositionSummaryResponse])
 async def list_positions(
     _user: Annotated[User, Depends(get_current_user)],
@@ -158,10 +165,7 @@ async def list_positions(
 ) -> list[PositionSummaryResponse]:
     stmt = (
         select(Position)
-        .options(
-            selectinload(Position.creator),
-            selectinload(Position.candidates).selectinload(Candidate.report),
-        )
+        .options(*_position_summary_options())
         .order_by(Position.created_at.desc())
     )
     positions = list((await db.scalars(stmt)).all())
@@ -234,14 +238,7 @@ async def update_position(
     _user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> PositionSummaryResponse:
-    stmt = (
-        select(Position)
-        .where(Position.id == position_id)
-        .options(
-            selectinload(Position.creator),
-            selectinload(Position.candidates).selectinload(Candidate.report),
-        )
-    )
+    stmt = select(Position).where(Position.id == position_id).options(*_position_summary_options())
     position = await db.scalar(stmt)
     if position is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Position not found.")

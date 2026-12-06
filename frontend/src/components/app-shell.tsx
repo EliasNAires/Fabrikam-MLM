@@ -21,15 +21,25 @@ export interface Crumb {
 
 /** Sidebar + top bar around every signed-in screen. */
 export function AppShell({ breadcrumbs, children }: { breadcrumbs: Crumb[]; children: React.ReactNode }) {
-  const { user, expired, signOut } = useSession();
+  const { user, expired, signOut, reportError } = useSession();
   const pathname = usePathname();
   const [positionCount, setPositionCount] = useState<number>();
 
   useEffect(() => {
+    let active = true;
     listPositions()
-      .then((positions) => setPositionCount(positions.length))
-      .catch(() => setPositionCount(undefined));
-  }, [pathname]);
+      .then((positions) => {
+        if (active) setPositionCount(positions.length);
+      })
+      .catch((error) => {
+        if (!active) return;
+        reportError(error);
+        setPositionCount(undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [pathname, reportError]);
 
   return (
     <div className="flex min-h-screen">
