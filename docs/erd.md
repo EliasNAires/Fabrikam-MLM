@@ -7,7 +7,9 @@ erDiagram
   POSITION ||--o{ CANDIDATE : "has"
   CANDIDATE ||--|| REPORT : "has one"
   TEMPLATE ||--o{ REPORT : "was used for"
+  USER ||--o{ POSITION : "created"
   USER ||--o{ REPORT : "generated"
+  USER ||--o{ TEMPLATE : "uploaded"
   USER {
     uuid id PK
     string email
@@ -16,6 +18,7 @@ erDiagram
   }
   POSITION {
     uuid id PK
+    uuid created_by FK "returns created_by_name"
     string job_title
     string hiring_company
     timestamp created_at
@@ -40,8 +43,10 @@ erDiagram
   }
   TEMPLATE {
     uuid id PK
+    uuid uploaded_by FK "returns uploaded_by_name"
     int version_number
     string status "active or archived"
+    string file_name "original .docx filename"
     json schema "fields, locks, sections, instructions, date_format"
     string docx_file_path "blob"
     timestamp created_at
@@ -52,12 +57,13 @@ erDiagram
 
 * **Only successful work is saved.** A Candidate and its Report are created together once the first report is generated. Flagged and failed uploads, and template drafts under review, live only in the user's session.
 * **Saved `REPORT.status` covers regenerations only.** An existing report shows `queued` → `extracting` → `generating` → `ready`, or `failed` with a Retry action. The previous `.docx` and data stay in place until a regeneration succeeds. Failure reasons go to Application Insights, not the database.
-* **Computed on demand, never stored:** `Possible duplicate` matches (`duplicate_of[]`, same `full_name` within the Position) and `report_count` per Template version.
+* **Computed on demand, never stored:** `Possible duplicate` matches (`duplicate_of[]`, matching candidates' `prepared_by_email` for the same `full_name` within the Position), nullable `headline` (`"Current role · Company"` projected from `REPORT.extracted_data`), `field_count` per Template version (length of `TEMPLATE.schema.fields`), and `report_count` per Template version.
 
 ## Key Modeling Choices
 
 * **Candidate and Report are separate tables** (always 1:1) to mirror Fabrikam's own vocabulary.
 * **`TEMPLATE.schema` is JSON**, not a table of fields: templates contain lists and lists inside lists (e.g., Professional Career → companies → positions), and the schema is always read as a whole. Each field entry carries a permanent `key` (reused across versions when fields match so missing-field defaults carry over, D13), its `section`, its default missing-field rule, and an optional `lock` (`contact` | `manual` | `null`). The schema also records the template's `date_format` and any generator instructions written in the template (applied during extraction/rendering and stripped from output).
+* **`POSITION.created_by` and `TEMPLATE.uploaded_by`** record who created a Position or confirmed a Template version (`created_by_name` and `uploaded_by_name` are returned in API responses via `USER` joins).
 * **`REPORT.generated_by`** records the user who ran the latest generation or regeneration so `Prepared by` always prints that consultant's email (`prepared_by_email` and `template_version` are returned in API responses via `USER` and `TEMPLATE` joins).
 * **`REPORT.extracted_data`** stores the structured JSON extracted for that report so extracted values remain inspectable without re-parsing the `.docx`. It lives on Report because what gets extracted depends on the template used.
 * **`CANDIDATE.full_name`** is always extracted, whatever the template asks for: it drives the duplicate check, the candidate list, and file names in the batch `.zip`.

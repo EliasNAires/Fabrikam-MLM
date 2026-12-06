@@ -15,7 +15,7 @@ sequenceDiagram
   participant Blob as Blob Storage
   participant Database
   Consultant->>Browser: Picks PDFs for a position
-  Browser->>Backend: Upload PDFs
+  Browser->>Backend: Upload PDFs (with client id per file)
   Backend->>Backend: One job per file (in memory)
   Backend-->>Browser: Batch id
   Browser->>Backend: Open live updates (SSE)
@@ -52,7 +52,7 @@ sequenceDiagram
   participant AzureOpenAI as Azure OpenAI
   participant Blob as Blob Storage
   participant Database
-  Browser->>Backend: Upload PDFs (keeps a copy in the tab)
+  Browser->>Backend: Upload PDFs (client id per file, keeps copy in tab)
   loop Each file
     Backend->>Backend: Wait until tokens are free this minute
     Backend-->>Browser: Live: Waiting for AI capacity
@@ -96,7 +96,7 @@ sequenceDiagram
 
 ## Notes
 
-* **Live updates** use Server-Sent Events (one open connection per Position; the server pushes each status change). The UI maps backend stages to plain labels (`Validating` → *Checking*, `Extracting` → *Reading CV*, `Generating` → *Building report*) and shows an ETA only once per-stage timings are measured. Regeneration statuses (single or `Regenerate all`) are saved on the Report, so everyone viewing the Position sees them.
+* **Live updates** use Server-Sent Events (one open connection per Position; the server pushes each status change). Each uploaded file carries a client-generated id so SSE `job` events map back to the uploader's session-only batch row (flagged and failed files are never saved server-side). The UI maps backend stages to plain labels (`Validating` → *Checking*, `Extracting` → *Reading CV*, `Generating` → *Building report*) and shows an ETA only once per-stage timings are measured. Regeneration statuses (single or `Regenerate all`) are saved on the Report, so everyone viewing the Position sees them.
 * **Session leave guard:** While session-only uploads are in progress or awaiting a decision (`Process anyway`, `Retry`, `Discard`), the browser warns before closing or refreshing the tab (`beforeunload`).
 * **Pacing:** several CVs run at once, but the backend tracks tokens used in the last minute and only starts the next AI call when there is room. The per-minute token limit is a configuration setting, not hardcoded.
 * **Retries:** on a 429 the backend waits the time Azure suggests and retries; a file shows `Failed` after 3 tries.
