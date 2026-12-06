@@ -1,0 +1,249 @@
+"use client";
+
+import { RefreshCw, TriangleAlert } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useReducer, useState } from "react";
+import { toast } from "sonner";
+import { AppShell } from "@/components/app-shell";
+import { Dropzone } from "@/components/dropzone";
+import { BatchPanel } from "@/components/position/batch-panel";
+import { CandidateSheet } from "@/components/position/candidate-sheet";
+import { CandidatesTable } from "@/components/position/candidates-table";
+import { DeleteCandidateDialog, DeletePositionDialog } from "@/components/position/delete-dialogs";
+import { PositionHeader } from "@/components/position/position-header";
+import { RegeneratePanel } from "@/components/position/regenerate-panel";
+import { useSession } from "@/components/session";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { batchReducer, emptyBatch, hasUnsavedWork, type BatchItem } from "@/lib/batch";
+import {
+  deleteCandidate,
+  deletePosition,
+  getPosition,
+  regenerateReports,
+  replaceCv,
+  subscribeToPosition,
+  uploadCvs,
+} from "@/lib/data";
+import { isReportBusy } from "@/lib/status";
+import type { CandidateRow } from "@/lib/types";
+import { useLeaveGuard } from "@/lib/use-leave-guard";
+import { useResource } from "@/lib/use-resource";
+
+const isBusy = (c: CandidateRow) => isReportBusy(c.status);
+
+export function PositionScreen({ positionId }: { positionId: string }) {
+  const router = useRouter();
+  const { user, reportError } = useSession();
+  const fetchPosition = useCallback(() => getPosition(positionId), [positionId]);
+  const { data: position, error: loadError, reload, setData: setPosition } = useResource(fetchPosition, reportError);
+  const [batch, dispatch] = useReducer(batchReducer, emptyBatch);
+  const [regenIds, setRegenIds] = useState<string[]>([]);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [deletingPosition, setDeletingPosition] = useState(false);
+  const [candidateToDelete, setCandidateToDelete] = useState<CandidateRow | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // One live channel per Position. Progress moves only when an event arrives.
+  useEffect(() => {
+    return subscribeToPosition(positionId, (event) => {
+      if (event.type === "job") {
+        dispatch({ type: "job_event", id: event.clientId, job: event.job, candidateName: event.candidateName });
+        if (event.job.kind === "ready") reload();
+        return;
+      }
+      setPosition((current) =>
+        current && {
+          ...current,
+          candidates: current.candidates.map((c) => (c.id === event.candidateId ? { ...c, status: event.status } : c)),
+        },
+      );
+      if (event.status === "ready" || event.status === "failed") reload();
+    });
+  }, [positionId, reload, setPosition]);
+
+  useLeaveGuard(
+    hasUnsavedWork(batch),
+    "Leave this page? Files still processing or waiting for your decision aren't saved and will be lost.",
+  );
+
+  // The regeneration panel lists this tab's regenerations plus any running on the Position,
+  // and closes once every report in it has finished.
+  const inPanel = position?.candidates.filter((c) => regenIds.includes(c.id) || isBusy(c)) ?? [];
+  const regenerating = inPanel.some(isBusy) ? inPanel : [];
+
+  if (loadError) {
+    return (
+      <AppShell breadcrumbs={[{ label: "Positions", href: "/" }, { label: "Position" }]}>
+        <Alert className="max-w-xl border-danger-border bg-danger-bg text-danger">
+          <TriangleAlert strokeWidth={1.8} />
+          <AlertDescription className="text-danger">We couldn&apos;t load this position. {loadError}</AlertDescription>
+        </Alert>
+        <Button variant="outline" className="mt-4" onClick={reload}>
+          <RefreshCw strokeWidth={1.8} />
+          Try again
+        </Button>
+      </AppShell>
+    );
+  }
+
+  if (!position) {
+    return (
+      <AppShell breadcrumbs={[{ label: "Positions", href: "/" }, { label: "Loading…" }]}>
+        <Skeleton className="h-8 w-80" />
+        <Skeleton className="mt-2 h-4 w-96" />
+        <Skeleton className="mt-6 h-64 w-full" />
+      </AppShell>
+    );
+  }
+
+  const send = async (items: { clientId: string; file: File; skipCheck: boolean }[]) => {
+    try {
+      await uploadCvs(position.id, items);
+    } catch (error) {
+      const message = reportError(error);
+      items.forEach(({ clientId }) => dispatch({ type: "job_event", id: clientId, job: { kind: "failed", message } }));
+    }
+  };
+
+  const upload = (chosen: File[]) => {
+    const files = chosen.filter((f) => f.name.toLowerCase().endsWith(".pdf"));
+    const skipped = chosen.filter((f) => !files.includes(f)).map((f) => f.name);
+    setActionError(skipped.length > 0 ? `Only PDF CVs can be uploaded. Skipped: ${skipped.join(", ")}` : null);
+    if (files.length === 0) return;
+    const added = files.map((file) => ({ id: crypto.randomUUID(), file }));
+    dispatch({ type: "files_added", files: added });
+    void send(added.map(({ id, file }) => ({ clientId: id, file, skipCheck: false })));
+  };
+
+  const resend = (item: BatchItem, skipCheck: boolean) => {
+    dispatch({ type: "resend", id: item.id, skipCheck });
+    void send([{ clientId: item.id, file: item.file, skipCheck }]);
+  };
+
+  const regenerate = async (candidates: CandidateRow[]) => {
+    setActionError(null);
+    const ids = candidates.map((c) => c.id);
+    setRegenIds((current) => (regenerating.length > 0 ? [...new Set([...current, ...ids])] : ids));
+    try {
+      await regenerateReports(position.id, ids);
+    } catch (error) {
+      setActionError(reportError(error));
+    }
+  };
+
+  const newIds = batch.newCandidateIds;
+  const candidates = [...position.candidates].sort(
+    (a, b) => Number(newIds.includes(b.id)) - Number(newIds.includes(a.id)),
+  );
+  const outdated = position.candidates.filter((c) => c.status === "ready" && c.templateVersion < position.activeTemplateVersion);
+  const openCandidate = position.candidates.find((c) => c.id === openId) ?? null;
+  const isEmpty = position.candidates.length === 0 && batch.items.length === 0;
+
+  return (
+    <AppShell breadcrumbs={[{ label: "Positions", href: "/" }, { label: position.jobTitle }]}>
+      <PositionHeader
+        position={position}
+        role={user.role}
+        canRegenerateAll={outdated.length > 0}
+        regenerating={regenerating.length > 0}
+        onUpload={upload}
+        onRegenerateAll={() => regenerate(outdated)}
+        onDelete={() => setDeletingPosition(true)}
+      />
+
+      <div className="mt-5 space-y-5">
+        {actionError && (
+          <Alert className="border-danger-border bg-danger-bg text-danger">
+            <TriangleAlert strokeWidth={1.8} />
+            <AlertDescription className="text-danger">{actionError}</AlertDescription>
+          </Alert>
+        )}
+        {isEmpty ? (
+          <Dropzone
+            title="Upload candidate CVs"
+            body="Drop one or many PDF files here. Each CV becomes a Word report using the active template."
+            hint="PDF only · English CVs · scanned files are fine"
+            buttonLabel="Choose PDF files"
+            accept=".pdf"
+            multiple
+            onFiles={upload}
+          />
+        ) : (
+          <>
+            <BatchPanel
+              batch={batch}
+              onOpenCandidate={setOpenId}
+              onResend={resend}
+              onDiscard={(item) => dispatch({ type: "discard", id: item.id })}
+            />
+            <RegeneratePanel candidates={regenerating} templateVersion={position.activeTemplateVersion} />
+            {candidates.length > 0 && (
+              <CandidatesTable
+                positionId={position.id}
+                candidates={candidates}
+                activeTemplateVersion={position.activeTemplateVersion}
+                newCandidateIds={newIds}
+                role={user.role}
+                onOpen={(c) => setOpenId(c.id)}
+                onRegenerate={(c) => regenerate([c])}
+                onDelete={setCandidateToDelete}
+              />
+            )}
+          </>
+        )}
+      </div>
+
+      <CandidateSheet
+        position={position}
+        candidate={openCandidate}
+        onClose={() => setOpenId(null)}
+        onRegenerate={(c) => regenerate([c])}
+        onUploadNewerCv={async (c, file) => {
+          setRegenIds((current) => (regenerating.length > 0 ? [...current, c.id] : [c.id]));
+          try {
+            await replaceCv(position.id, c.id, file);
+          } catch (error) {
+            setActionError(reportError(error));
+          }
+        }}
+      />
+
+      {user.role === "manager" && (
+        <>
+          <DeletePositionDialog
+            open={deletingPosition}
+            position={position}
+            onOpenChange={setDeletingPosition}
+            onConfirm={async () => {
+              try {
+                await deletePosition(position.id);
+              } catch (error) {
+                throw new Error(reportError(error));
+              }
+              toast.success(`Position "${position.jobTitle}" deleted`);
+              router.replace("/");
+            }}
+          />
+          <DeleteCandidateDialog
+            candidateName={candidateToDelete?.fullName ?? null}
+            onOpenChange={(open) => !open && setCandidateToDelete(null)}
+            onConfirm={async () => {
+              if (!candidateToDelete) return;
+              try {
+                await deleteCandidate(position.id, candidateToDelete.id);
+              } catch (error) {
+                throw new Error(reportError(error));
+              }
+              toast.success(`${candidateToDelete.fullName} deleted`);
+              setCandidateToDelete(null);
+              if (openId === candidateToDelete.id) setOpenId(null);
+              reload();
+            }}
+          />
+        </>
+      )}
+    </AppShell>
+  );
+}
