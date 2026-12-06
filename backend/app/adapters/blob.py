@@ -1,0 +1,32 @@
+from azure.core.exceptions import ResourceExistsError
+from azure.identity.aio import DefaultAzureCredential
+from azure.storage.blob.aio import BlobServiceClient
+
+from app.config import Settings
+
+
+def create_blob_service_client(settings: Settings) -> BlobServiceClient:
+    if settings.azure_storage_connection_string:
+        return BlobServiceClient.from_connection_string(
+            settings.azure_storage_connection_string
+        )
+
+    if settings.azure_storage_account_url:
+        return BlobServiceClient(
+            account_url=settings.azure_storage_account_url,
+            credential=DefaultAzureCredential(),
+        )
+
+    raise ValueError(
+        "Either AZURE_STORAGE_CONNECTION_STRING or AZURE_STORAGE_ACCOUNT_URL must be configured."
+    )
+
+
+async def ensure_container_exists(settings: Settings) -> None:
+    client = create_blob_service_client(settings)
+    async with client:
+        container_client = client.get_container_client(settings.azure_storage_container)
+        try:
+            await container_client.create_container()
+        except ResourceExistsError:
+            pass

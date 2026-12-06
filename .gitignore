@@ -1,6 +1,25 @@
+# Secrets, agent instructions & PII / sample data
 local-docs/
 AGENTS.md
+brief-material/
+tmp-preview/
 .env
+.env.local
 .env.*
 !.env.example
+!.env.local.example
+*.pdf
+*.docx
 
+# Python (backend)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+backend/openapi.json
+
+# JavaScript / Next.js (frontend)
+node_modules/
+.next/
+out/
