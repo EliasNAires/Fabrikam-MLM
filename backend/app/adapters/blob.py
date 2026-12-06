@@ -1,4 +1,4 @@
-from azure.core.exceptions import ResourceExistsError
+from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from azure.identity.aio import DefaultAzureCredential
 from azure.storage.blob.aio import BlobServiceClient
 
@@ -29,4 +29,18 @@ async def ensure_container_exists(settings: Settings) -> None:
         try:
             await container_client.create_container()
         except ResourceExistsError:
+            pass
+
+
+async def delete_blobs_by_prefix(settings: Settings, prefix: str) -> None:
+    client = create_blob_service_client(settings)
+    async with client:
+        container_client = client.get_container_client(settings.azure_storage_container)
+        try:
+            async for blob in container_client.list_blobs(name_starts_with=prefix):
+                try:
+                    await container_client.delete_blob(blob.name)
+                except ResourceNotFoundError:
+                    pass
+        except ResourceNotFoundError:
             pass

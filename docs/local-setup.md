@@ -60,6 +60,7 @@ Root `.gitignore` blocks `.env`, `.env.local`, and all `*.pdf` / `*.docx` files 
   - Check status: `cd backend && uv run alembic current`
   - Apply migrations: `cd backend && uv run alembic upgrade head`
   - Generate a revision: `cd backend && uv run alembic revision --autogenerate -m "description"`
+- **Seed local accounts:** `cd backend && uv run python -m app.services.seed` (idempotent; seeds the Consultant and Manager accounts with `SEED_DEFAULT_PASSWORD`, defaulting to `fabrikam-dev`).
 - **API contract type sync (`openapi-typescript` + `openapi-fetch`):** `./dev.sh` dumps FastAPI's OpenAPI spec to `backend/openapi.json` (gitignored, no server boot needed) and runs `npm --prefix frontend run gen:types` to regenerate `frontend/src/lib/api-types.d.ts` (never hand-edit). Frontend code calls the backend through the typed `openapi-fetch` client in `frontend/src/lib/api.ts`.
 - **Proxy & unbuffered SSE:** Standard `/api/:path*` requests proxy to FastAPI via `frontend/next.config.ts` rewrites (`BACKEND_URL`). Live status updates use a dedicated Next.js Route Handler at `frontend/src/app/api/positions/[id]/events/route.ts` that streams FastAPI's per-Position SSE endpoint without buffering (`Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`).
 

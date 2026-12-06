@@ -1,9 +1,10 @@
 // The frontend's data seam: every screen reads and writes through these functions.
 //
-// Until the backend endpoints land (auth & positions, then CVs, templates and reports), they
-// resolve against an in-memory copy of lib/sample-data.ts, and live events are simulated
-// on the same per-Position channel the real SSE stream will use. Wiring the API keeps each
-// signature and replaces only the body (typed `api` client + one EventSource per Position).
+// Auth and Positions are wired to the live FastAPI backend via the typed `api` client.
+// CV processing, live SSE, and Template governance remain on the in-memory sample stubs
+// until tasks 05–07 wire their endpoints.
+import { api } from "./api";
+import type { components } from "./api-types";
 import { sampleActiveFields, sampleDraftFields, samplePositions, sampleTemplates, sampleUsers, type SamplePosition } from "./sample-data";
 import type {
   CandidateRow,
@@ -41,10 +42,157 @@ export type PositionEvent =
   | { type: "report"; candidateId: string; status: ReportStatus };
 
 // ---------------------------------------------------------------------------------------
-// In-memory sample backend
+// Live API mappers & error handling
 // ---------------------------------------------------------------------------------------
 
-const SESSION_KEY = "fabrikam.sample-session";
+type ApiUser = components["schemas"]["UserResponse"];
+type ApiPositionSummary = components["schemas"]["PositionSummaryResponse"];
+type ApiPositionDetail = components["schemas"]["PositionDetailResponse"];
+type ApiCandidateRow = components["schemas"]["CandidateRowResponse"];
+
+let cachedUser: User | null = null;
+
+function mapUser(u: ApiUser): User {
+  return { id: u.id, email: u.email, name: u.name, role: u.role };
+}
+
+function mapPositionSummary(p: ApiPositionSummary): PositionSummary {
+  return {
+    id: p.id,
+    jobTitle: p.job_title,
+    hiringCompany: p.hiring_company,
+    createdAt: p.created_at,
+    createdByName: p.created_by_name,
+    candidateCount: p.candidate_count,
+    readyCount: p.ready_count,
+  };
+}
+
+function mapCandidateRow(c: ApiCandidateRow): CandidateRow {
+  return {
+    id: c.id,
+    fullName: c.full_name,
+    headline: c.headline,
+    status: c.status,
+    templateVersion: c.template_version,
+    preparedByEmail: c.prepared_by_email,
+    generatedAt: c.generated_at,
+    reportFileName: c.report_file_name,
+    blankFields: c.blank_fields,
+    duplicateOf: c.duplicate_of,
+  };
+}
+
+function mapPositionDetail(p: ApiPositionDetail): PositionDetail {
+  return {
+    ...mapPositionSummary(p),
+    activeTemplateVersion: p.active_template_version,
+    candidates: p.candidates.map(mapCandidateRow),
+  };
+}
+
+function extractErrorMessage(error: unknown, fallback: string): string {
+  if (error && typeof error === "object" && "detail" in error) {
+    const detail = (error as { detail: unknown }).detail;
+    if (typeof detail === "string" && detail.trim()) return detail;
+    if (Array.isArray(detail) && detail.length > 0) {
+      const first = detail[0];
+      if (first && typeof first === "object" && "msg" in first && typeof first.msg === "string") {
+        return first.msg;
+      }
+    }
+  }
+  return fallback;
+}
+
+function assertOk(response: Response, error: unknown, fallback: string): void {
+  if (response.status === 401) {
+    cachedUser = null;
+    throw new SessionExpiredError();
+  }
+  if (!response.ok) {
+    throw new Error(extractErrorMessage(error, fallback));
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Session (live API)
+// ---------------------------------------------------------------------------------------
+
+export async function getSession(): Promise<User | null> {
+  const { data, response } = await api.GET("/api/auth/me");
+  if (response.status === 401 || !response.ok || !data) {
+    cachedUser = null;
+    return null;
+  }
+  cachedUser = mapUser(data);
+  return cachedUser;
+}
+
+/** Returns null when the email or password is incorrect. */
+export async function signIn(email: string, password: string): Promise<User | null> {
+  const { data, response, error } = await api.POST("/api/auth/login", {
+    body: { email, password },
+  });
+  if (response.status === 401) {
+    cachedUser = null;
+    return null;
+  }
+  assertOk(response, error, "Unable to sign in.");
+  cachedUser = mapUser(data!);
+  return cachedUser;
+}
+
+export async function signOut(): Promise<void> {
+  cachedUser = null;
+  await api.POST("/api/auth/logout");
+}
+
+// ---------------------------------------------------------------------------------------
+// Positions (live API)
+// ---------------------------------------------------------------------------------------
+
+export async function listPositions(): Promise<PositionSummary[]> {
+  const { data, response, error } = await api.GET("/api/positions");
+  assertOk(response, error, "Unable to load positions.");
+  return data!.map(mapPositionSummary);
+}
+
+export async function createPosition(input: { jobTitle: string; hiringCompany: string }): Promise<PositionSummary> {
+  const { data, response, error } = await api.POST("/api/positions", {
+    body: {
+      job_title: input.jobTitle,
+      hiring_company: input.hiringCompany,
+    },
+  });
+  assertOk(response, error, "Unable to create position.");
+  return mapPositionSummary(data!);
+}
+
+export async function getPosition(id: string): Promise<PositionDetail> {
+  const { data, response, error } = await api.GET("/api/positions/{position_id}", {
+    params: { path: { position_id: id } },
+  });
+  assertOk(response, error, "Unable to load position.");
+  return mapPositionDetail(data!);
+}
+
+/** Manager only. Deletes the Position, its candidates, CVs and reports. */
+export async function deletePosition(id: string): Promise<void> {
+  const { response, error } = await api.DELETE("/api/positions/{position_id}", {
+    params: { path: { position_id: id } },
+  });
+  assertOk(response, error, "Unable to delete position.");
+}
+
+export const reportDownloadUrl = (positionId: string, candidateId: string) =>
+  `/api/positions/${positionId}/candidates/${candidateId}/report`;
+export const positionZipUrl = (positionId: string) => `/api/positions/${positionId}/reports.zip`;
+
+// ---------------------------------------------------------------------------------------
+// In-memory sample stubs for Tasks 05–07 (CV pipeline, SSE, Templates)
+// ---------------------------------------------------------------------------------------
+
 const store = {
   positions: structuredClone(samplePositions),
   templates: structuredClone(sampleTemplates),
@@ -57,7 +205,7 @@ function emit(positionId: string, event: PositionEvent) {
   listeners.get(positionId)?.forEach((listener) => listener(event));
 }
 
-function findPosition(id: string): SamplePosition {
+function findSamplePosition(id: string): SamplePosition {
   const position = store.positions.find((p) => p.id === id);
   if (!position) throw new Error("Position not found");
   return position;
@@ -67,22 +215,9 @@ function activeTemplate(): TemplateVersion {
   return store.templates.find((t) => t.status === "active")!;
 }
 
-function currentUser(): User {
-  const user = sampleUsers.find((u) => u.id === sessionStorage.getItem(SESSION_KEY));
-  if (!user) throw new SessionExpiredError();
-  return user;
-}
-
-function toSummary(p: SamplePosition): PositionSummary {
-  return {
-    id: p.id,
-    jobTitle: p.jobTitle,
-    hiringCompany: p.hiringCompany,
-    createdAt: p.createdAt,
-    createdByName: p.createdByName,
-    candidateCount: p.candidates.length,
-    readyCount: p.candidates.filter((c) => c.status === "ready").length,
-  };
+function currentStubUser(): User {
+  if (cachedUser) return cachedUser;
+  return sampleUsers[0]!;
 }
 
 /** "Lindqvist_Maja_CV.pdf" → "Maja Lindqvist" (stand-in for the extracted full name). */
@@ -95,87 +230,12 @@ function nameFromFileName(fileName: string): string {
   return `${first} ${last}`;
 }
 
-// ---------------------------------------------------------------------------------------
-// Session
-// ---------------------------------------------------------------------------------------
-
-export async function getSession(): Promise<User | null> {
-  return sampleUsers.find((u) => u.id === sessionStorage.getItem(SESSION_KEY)) ?? null;
-}
-
-/** Returns null when the email or password is incorrect. */
-export async function signIn(email: string, password: string): Promise<User | null> {
-  await pause(300);
-  const user = sampleUsers.find((u) => u.email === email.trim().toLowerCase());
-  if (!user || password.length === 0) return null;
-  sessionStorage.setItem(SESSION_KEY, user.id);
-  return user;
-}
-
-export async function signOut(): Promise<void> {
-  sessionStorage.removeItem(SESSION_KEY);
-}
-
-// ---------------------------------------------------------------------------------------
-// Positions & candidates
-// ---------------------------------------------------------------------------------------
-
-export async function listPositions(): Promise<PositionSummary[]> {
-  currentUser();
-  await pause(150);
-  return store.positions.map(toSummary).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-export async function createPosition(input: { jobTitle: string; hiringCompany: string }): Promise<PositionSummary> {
-  const user = currentUser();
-  const position: SamplePosition = {
-    id: `p-${crypto.randomUUID()}`,
-    jobTitle: input.jobTitle.trim(),
-    hiringCompany: input.hiringCompany.trim(),
-    createdAt: new Date().toISOString(),
-    createdByName: user.name,
-    candidates: [],
-  };
-  store.positions.push(position);
-  return toSummary(position);
-}
-
-export async function getPosition(id: string): Promise<PositionDetail> {
-  currentUser();
-  await pause(150);
-  const position = findPosition(id);
-  // duplicate_of[] is computed on demand: same full name within the Position.
-  const candidates: CandidateRow[] = position.candidates.map((c) => ({
-    ...c,
-    duplicateOf: position.candidates
-      .filter((other) => other.id !== c.id && other.fullName === c.fullName)
-      .map((other) => other.preparedByEmail),
-  }));
-  return { ...toSummary(position), activeTemplateVersion: activeTemplate().versionNumber, candidates };
-}
-
-/** Manager only. Deletes the Position, its candidates, CVs and reports. */
-export async function deletePosition(id: string): Promise<void> {
-  currentUser();
-  await pause(300);
-  store.positions = store.positions.filter((p) => p.id !== id);
-}
-
 /** Manager only. Deletes the candidate's CV and report. */
 export async function deleteCandidate(positionId: string, candidateId: string): Promise<void> {
-  currentUser();
   await pause(200);
-  const position = findPosition(positionId);
+  const position = findSamplePosition(positionId);
   position.candidates = position.candidates.filter((c) => c.id !== candidateId);
 }
-
-export const reportDownloadUrl = (positionId: string, candidateId: string) =>
-  `/api/positions/${positionId}/candidates/${candidateId}/report`;
-export const positionZipUrl = (positionId: string) => `/api/positions/${positionId}/reports.zip`;
-
-// ---------------------------------------------------------------------------------------
-// Live processing
-// ---------------------------------------------------------------------------------------
 
 /** Opens the Position's live channel. Returns a function that closes it. */
 export function subscribeToPosition(positionId: string, onEvent: (event: PositionEvent) => void): () => void {
@@ -184,7 +244,6 @@ export function subscribeToPosition(positionId: string, onEvent: (event: Positio
   return () => listeners.get(positionId)?.delete(onEvent);
 }
 
-// The sample pipeline: two files at a time, the rest wait for "AI capacity".
 let running = 0;
 const waiting: (() => void)[] = [];
 async function withCapacity<T>(work: () => Promise<T>): Promise<T> {
@@ -201,7 +260,7 @@ async function withCapacity<T>(work: () => Promise<T>): Promise<T> {
 const failedOnce = new Set<string>();
 
 async function processSampleFile(positionId: string, clientId: string, file: File, skipCheck: boolean) {
-  const user = currentUser();
+  const user = currentStubUser();
   const send = (job: JobState, candidateName?: string) => emit(positionId, { type: "job", clientId, job, candidateName });
   await withCapacity(async () => {
     send({ kind: "validating" });
@@ -235,30 +294,23 @@ async function processSampleFile(positionId: string, clientId: string, file: Fil
   });
 }
 
-/**
- * Sends CVs to a Position. Each file keeps its client id so live events match it back.
- * `skipCheck` is set by Process anyway (skip the CV / language check).
- */
 export async function uploadCvs(
   positionId: string,
   files: { clientId: string; file: File; skipCheck: boolean }[],
 ): Promise<void> {
-  currentUser();
   for (const { clientId, file, skipCheck } of files) {
     void processSampleFile(positionId, clientId, file, skipCheck);
   }
 }
 
-/** Replaces a candidate's CV (the newer CV is the sole source of truth) and rebuilds the report. */
 export async function replaceCv(positionId: string, candidateId: string, file: File): Promise<void> {
   void file;
   await regenerateReports(positionId, [candidateId]);
 }
 
-/** Rebuilds reports from the stored CVs with the active template. The old .docx stays until success. */
 export async function regenerateReports(positionId: string, candidateIds: string[]): Promise<void> {
-  const user = currentUser();
-  const position = findPosition(positionId);
+  const user = currentStubUser();
+  const position = findSamplePosition(positionId);
   const targets = position.candidates.filter((c) => candidateIds.includes(c.id));
   const setStatus = (candidate: (typeof targets)[number], status: ReportStatus) => {
     candidate.status = status;
@@ -279,23 +331,15 @@ export async function regenerateReports(positionId: string, candidateIds: string
   }
 }
 
-// ---------------------------------------------------------------------------------------
-// Templates (Manager only)
-// ---------------------------------------------------------------------------------------
-
 export async function listTemplates(): Promise<TemplateVersion[]> {
-  currentUser();
   await pause(150);
-  // report_count is computed on demand from the reports that used each version.
   const reports = store.positions.flatMap((p) => p.candidates);
   return [...store.templates]
     .map((t) => ({ ...t, reportCount: reports.filter((r) => r.templateVersion === t.versionNumber).length }))
     .sort((a, b) => b.versionNumber - a.versionNumber);
 }
 
-/** Parses an uploaded .docx into a draft held in the browser. Nothing is saved yet. */
 export async function uploadTemplate(file: File): Promise<TemplateDraft> {
-  currentUser();
   await pause(1600);
   if (!/\.docx$/i.test(file.name)) {
     throw new TemplateParseError("not_docx", `"${file.name}" isn't a Word .docx file.`);
@@ -321,9 +365,8 @@ export async function uploadTemplate(file: File): Promise<TemplateDraft> {
   };
 }
 
-/** Saves the reviewed draft as the new active version and archives the previous one. */
 export async function confirmTemplateDraft(draft: TemplateDraft): Promise<TemplateVersion> {
-  const user = currentUser();
+  const user = currentStubUser();
   await pause(400);
   store.templates.forEach((t) => (t.status = "archived"));
   const version: TemplateVersion = {
@@ -341,7 +384,6 @@ export async function confirmTemplateDraft(draft: TemplateDraft): Promise<Templa
 }
 
 export async function reactivateTemplate(templateId: string): Promise<void> {
-  currentUser();
   await pause(300);
   store.templates.forEach((t) => (t.status = t.id === templateId ? "active" : "archived"));
 }

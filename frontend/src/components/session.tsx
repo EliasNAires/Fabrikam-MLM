@@ -31,10 +31,19 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [expired, setExpired] = useState(false);
 
   useEffect(() => {
-    getSession().then((current) => {
-      if (current) setUser(current);
-      else router.replace("/login");
-    });
+    let active = true;
+    getSession()
+      .then((current) => {
+        if (!active) return;
+        if (current) setUser(current);
+        else router.replace("/login");
+      })
+      .catch(() => {
+        if (active) router.replace("/login");
+      });
+    return () => {
+      active = false;
+    };
   }, [router]);
 
   const signOut = useCallback(async () => {
