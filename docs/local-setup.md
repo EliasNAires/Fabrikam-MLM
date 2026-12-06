@@ -1,6 +1,6 @@
 # Local Development Setup
 
-Day-2 reference for running, configuring, and resetting the **Fabrikam Candidate Report Generator** locally. For system architecture and specs, see [`README.md`](../README.md), [`architecture.md`](architecture.md), [`erd.md`](erd.md), and [`sequence.md`](sequence.md).
+Day-2 reference for running, configuring, and resetting the **Fabrikam Candidate Report Generator** locally. For system architecture and specs, see [`README.md`](../README.md), [`architecture.md`](architecture.md), [`erd.md`](erd.md), [`sequence.md`](sequence.md), and [`template_management.md`](template_management.md).
 
 ## 1. Prerequisites & Quickstart
 
@@ -68,7 +68,7 @@ Root `.gitignore` blocks `.env`, `.env.local`, and all `*.pdf` / `*.docx` files 
 
 - **Backend (`cd backend && uv run pytest`):** Uses `pytest`, `pytest-asyncio`, and `httpx` (dev dependencies managed via `uv`).
   - *Unit tests:* Pure domain logic, document/template processing, rate-limiting/pacing rules, and edge-case rules.
-  - *API tests:* Route behavior, authentication, role permissions, and core workflows (using `MOCK_AI=true` where appropriate).
+  - *API tests:* Route behavior, authentication, role permissions, and core workflows (using `MOCK_AI=true` with deterministic mock adapters behind the AI provider boundary while running real `python-docx` validation/outline extraction; live `MOCK_AI=false` sanity checks run separately under personal API keys to protect the provisioned 10k TPM quota—see [`template_management.md`](template_management.md)).
 - **Frontend (`cd frontend && npm test`):** Uses `vitest`, `@vitejs/plugin-react`, `jsdom`, `@testing-library/react`, and `@testing-library/jest-dom`.
   - *Behavioral runtime tests only:* High-signal user-facing logic—runtime warnings/indicators, live status transitions, retry/override state handling, and role-based UI gating.
 - **Build & lint gates:** `cd frontend && npm run build` (strict TypeScript typecheck + ESLint) and `cd backend && uv run ruff check`.

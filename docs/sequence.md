@@ -1,6 +1,6 @@
 # Sequence Diagrams
 
-How a batch of CVs moves through the system. Behavior is defined in [`functional-spec.md`](functional-spec.md); the data model is in [`erd.md`](erd.md).
+How a batch of CVs moves through the system. Behavior is defined in [`functional-spec.md`](functional-spec.md), the data model is in [`erd.md`](erd.md), and the template upload, parsing, field-matching, and confirmation sequence lives in [`template_management.md`](template_management.md).
 
 The backend runs as a **single instance** that keeps the job list and live statuses in memory, and processes CVs in the background after the upload request returns (D16).
 
