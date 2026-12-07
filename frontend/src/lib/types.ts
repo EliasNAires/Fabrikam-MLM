@@ -62,17 +62,25 @@ export type FieldLock = "contact" | "manual" | null;
 export type FieldKind = "single" | "list" | "section_list" | "section_nested";
 export type MatchKind = "same_label" | "suggested" | "new";
 
+export interface DraftInstruction {
+  id: string;
+  text: string;
+  anchors: string[];
+}
+
 export interface DraftField {
   key: string;
   label: string;
   kind: FieldKind;
   /** Human description, e.g. "Section · companies → roles". */
   kindLabel: string;
+  section?: string | null;
   lock: FieldLock;
   /** Key of the matched field in the active version, or null for a new field. */
   matchedKey: string | null;
   matchKind: MatchKind;
   rule: MissingRule;
+  placeholder?: string | null;
 }
 
 export interface TemplateDraft {
@@ -83,7 +91,7 @@ export interface TemplateDraft {
   /** Detected cover date format from the template (e.g. "D MMMM YYYY"), or null if none. */
   dateFormat: string | null;
   /** Generator instructions detected in the template (applied during generation, never printed). */
-  instructions: string[];
+  instructions: DraftInstruction[];
   fields: DraftField[];
   /** Fields of the active version, offered in the match picker (with their saved rules). */
   activeFields: { key: string; label: string; rule: MissingRule }[];

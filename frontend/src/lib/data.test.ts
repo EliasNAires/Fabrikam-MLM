@@ -1,14 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  cancelTemplateDraft,
+  confirmTemplateDraft,
   createPosition,
   deletePosition,
+  DraftExpiredError,
   getPosition,
   getSession,
   listPositions,
+  listTemplates,
+  reactivateTemplate,
   SessionExpiredError,
   signIn,
   signOut,
+  TemplateParseError,
   updatePosition,
+  uploadTemplate,
 } from "./data";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -239,5 +246,180 @@ describe("frontend data seam (auth & positions)", () => {
     const request = fetchMock.mock.calls[0]?.[0] as Request;
     expect(request.method).toBe("PATCH");
     expect(await request.json()).toEqual({ job_title: "Group CFO" });
+  });
+});
+
+describe("frontend data seam (templates)", () => {
+  it("listTemplates maps snake_case versions and throws SessionExpiredError on 401", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse([
+          {
+            id: "t-2",
+            version_number: 2,
+            status: "active",
+            file_name: "Fabrikam_v2.docx",
+            field_count: 9,
+            report_count: 3,
+            uploaded_by_name: "Daniel Okafor",
+            created_at: "2026-12-06T10:00:00Z",
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(jsonResponse({ detail: "Not authenticated." }, 401));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(listTemplates()).resolves.toEqual([
+      {
+        id: "t-2",
+        versionNumber: 2,
+        status: "active",
+        fileName: "Fabrikam_v2.docx",
+        fieldCount: 9,
+        reportCount: 3,
+        uploadedByName: "Daniel Okafor",
+        createdAt: "2026-12-06T10:00:00Z",
+      },
+    ]);
+    await expect(listTemplates()).rejects.toBeInstanceOf(SessionExpiredError);
+  });
+
+  it("uploadTemplate sends multipart FormData and maps structured TemplateParseError", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          draft_id: "d-1",
+          version_number: 2,
+          file_name: "Fabrikam_v2.docx",
+          active_version_number: 1,
+          date_format: "D MMMM YYYY",
+          instructions: [{ id: "inst_1", text: "List oldest first", anchors: ["p8"] }],
+          fields: [
+            {
+              key: "family_status",
+              label: "Family status",
+              kind: "single",
+              kind_label: "Single value",
+              section: "Personal",
+              lock: null,
+              matched_key: "marital_status",
+              match_kind: "suggested",
+              rule: "remove_line",
+              placeholder: null,
+            },
+          ],
+          active_fields: [{ key: "marital_status", label: "Marital status", rule: "remove_line" }],
+          dropped_labels: [],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          { detail: { code: "no_fields", message: "No fields found." } },
+          422,
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const file = new File(["bytes"], "Fabrikam_v2.docx");
+    const draft = await uploadTemplate(file);
+    expect(draft.draftId).toBe("d-1");
+    expect(draft.instructions).toEqual([{ id: "inst_1", text: "List oldest first", anchors: ["p8"] }]);
+    expect(draft.fields[0]?.matchedKey).toBe("marital_status");
+
+    try {
+      await uploadTemplate(new File(["bytes"], "empty.docx"));
+      expect.unreachable("should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(TemplateParseError);
+      expect((error as TemplateParseError).code).toBe("no_fields");
+    }
+  });
+
+  it("confirmTemplateDraft posts kept fields/instructions and maps 410 to DraftExpiredError", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            id: "t-2",
+            version_number: 2,
+            status: "active",
+            file_name: "Fabrikam_v2.docx",
+            field_count: 1,
+            report_count: 0,
+            uploaded_by_name: "Daniel Okafor",
+            created_at: "2026-12-06T12:00:00Z",
+          },
+          201,
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse({ detail: "Draft expired." }, 410));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const draft = {
+      draftId: "d-1",
+      versionNumber: 2,
+      fileName: "Fabrikam_v2.docx",
+      activeVersionNumber: 1,
+      dateFormat: "D MMMM YYYY",
+      instructions: [{ id: "inst_1", text: "List oldest first", anchors: ["p8"] }],
+      fields: [
+        {
+          key: "family_status",
+          label: "Family status",
+          kind: "single" as const,
+          kindLabel: "Single value",
+          lock: null,
+          matchedKey: "marital_status",
+          matchKind: "suggested" as const,
+          rule: "remove_line" as const,
+        },
+      ],
+      activeFields: [{ key: "marital_status", label: "Marital status", rule: "remove_line" as const }],
+      droppedLabels: [],
+    };
+
+    const version = await confirmTemplateDraft(draft);
+    expect(version.versionNumber).toBe(2);
+    const request = fetchMock.mock.calls[0]?.[0] as Request;
+    expect(request.method).toBe("POST");
+    expect(await request.json()).toEqual({
+      fields: [{ key: "family_status", matched_key: "marital_status", rule: "remove_line" }],
+      instruction_ids: ["inst_1"],
+    });
+
+    await expect(confirmTemplateDraft(draft)).rejects.toBeInstanceOf(DraftExpiredError);
+  });
+
+  it("cancelTemplateDraft sends DELETE and reactivateTemplate sends POST", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          id: "t-1",
+          version_number: 1,
+          status: "active",
+          file_name: "v1.docx",
+          field_count: 8,
+          report_count: 2,
+          uploaded_by_name: "Daniel Okafor",
+          created_at: "2026-12-06T09:00:00Z",
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(cancelTemplateDraft("d-1")).resolves.toBeUndefined();
+    const delReq = fetchMock.mock.calls[0]?.[0] as Request;
+    expect(delReq.method).toBe("DELETE");
+    expect(delReq.url).toContain("/api/templates/drafts/d-1");
+
+    const reactivated = await reactivateTemplate("t-1");
+    expect(reactivated.status).toBe("active");
+    const postReq = fetchMock.mock.calls[1]?.[0] as Request;
+    expect(postReq.method).toBe("POST");
+    expect(postReq.url).toContain("/api/templates/t-1/reactivate");
   });
 });

@@ -1,13 +1,13 @@
 // The frontend's data seam: every screen reads and writes through these functions.
 //
-// Auth and Positions are wired to the live FastAPI backend via the typed `api` client.
-// CV processing, live SSE, and Template governance remain on the in-memory sample stubs
-// until tasks 05–07 wire their endpoints.
+// Auth, Positions, and Templates are wired to the live FastAPI backend via the typed `api` client.
+// CV processing and live SSE remain on the in-memory sample stubs until tasks 06–07 wire them.
 import { api } from "./api";
 import type { components } from "./api-types";
-import { sampleActiveFields, sampleDraftFields, samplePositions, sampleTemplates, sampleUsers, type SamplePosition } from "./sample-data";
+import { samplePositions, sampleTemplates, sampleUsers, type SamplePosition } from "./sample-data";
 import type {
   CandidateRow,
+  DraftField,
   JobState,
   PositionDetail,
   PositionSummary,
@@ -36,6 +36,13 @@ export class TemplateParseError extends Error {
   }
 }
 
+/** The in-memory template draft expired (30m TTL) or was already evicted. */
+export class DraftExpiredError extends Error {
+  constructor(message = "This template draft expired. Please upload the .docx again.") {
+    super(message);
+  }
+}
+
 /** Events pushed on a Position's live channel (SSE). */
 export type PositionEvent =
   | { type: "job"; clientId: string; job: JobState; candidateName?: string }
@@ -49,6 +56,9 @@ type ApiUser = components["schemas"]["UserResponse"];
 type ApiPositionSummary = components["schemas"]["PositionSummaryResponse"];
 type ApiPositionDetail = components["schemas"]["PositionDetailResponse"];
 type ApiCandidateRow = components["schemas"]["CandidateRowResponse"];
+type ApiTemplateVersion = components["schemas"]["TemplateVersionResponse"];
+type ApiTemplateDraft = components["schemas"]["TemplateDraftResponse"];
+type ApiDraftField = components["schemas"]["DraftFieldResponse"];
 
 let cachedUser: User | null = null;
 
@@ -89,6 +99,72 @@ function mapPositionDetail(p: ApiPositionDetail): PositionDetail {
     activeTemplateVersion: p.active_template_version,
     candidates: p.candidates.map(mapCandidateRow),
   };
+}
+
+function mapTemplateVersion(t: ApiTemplateVersion): TemplateVersion {
+  return {
+    id: t.id,
+    versionNumber: t.version_number,
+    status: t.status,
+    fileName: t.file_name,
+    fieldCount: t.field_count,
+    reportCount: t.report_count,
+    uploadedByName: t.uploaded_by_name,
+    createdAt: t.created_at,
+  };
+}
+
+function mapDraftField(f: ApiDraftField): DraftField {
+  return {
+    key: f.key,
+    label: f.label,
+    kind: f.kind,
+    kindLabel: f.kind_label,
+    section: f.section,
+    lock: f.lock,
+    matchedKey: f.matched_key,
+    matchKind: f.match_kind,
+    rule: f.rule,
+    placeholder: f.placeholder ?? null,
+  };
+}
+
+function mapTemplateDraft(d: ApiTemplateDraft): TemplateDraft {
+  return {
+    draftId: d.draft_id,
+    versionNumber: d.version_number,
+    fileName: d.file_name,
+    activeVersionNumber: d.active_version_number,
+    dateFormat: d.date_format,
+    instructions: d.instructions.map((inst) => ({
+      id: inst.id,
+      text: inst.text,
+      anchors: inst.anchors,
+    })),
+    fields: d.fields.map(mapDraftField),
+    activeFields: d.active_fields.map((opt) => ({
+      key: opt.key,
+      label: opt.label,
+      rule: opt.rule,
+    })),
+    droppedLabels: d.dropped_labels,
+  };
+}
+
+function extractTemplateParseError(error: unknown): TemplateParseError | null {
+  if (!error || typeof error !== "object" || !("detail" in error)) return null;
+  const detail = (error as { detail: unknown }).detail;
+  if (!detail || typeof detail !== "object") return null;
+  const code = "code" in detail ? (detail as { code: unknown }).code : null;
+  const message = "message" in detail ? (detail as { message: unknown }).message : null;
+  if (
+    (code === "not_docx" || code === "unreadable" || code === "no_fields") &&
+    typeof message === "string" &&
+    message.trim()
+  ) {
+    return new TemplateParseError(code, message);
+  }
+  return null;
 }
 
 function extractErrorMessage(error: unknown, fallback: string): string {
@@ -346,59 +422,80 @@ export async function regenerateReports(positionId: string, candidateIds: string
   }
 }
 
+// ---------------------------------------------------------------------------------------
+// Templates (live API)
+// ---------------------------------------------------------------------------------------
+
 export async function listTemplates(): Promise<TemplateVersion[]> {
-  await pause(150);
-  const reports = store.positions.flatMap((p) => p.candidates);
-  return [...store.templates]
-    .map((t) => ({ ...t, reportCount: reports.filter((r) => r.templateVersion === t.versionNumber).length }))
-    .sort((a, b) => b.versionNumber - a.versionNumber);
+  const { data, response, error } = await api.GET("/api/templates");
+  assertOk(response, error, "Unable to load template versions.");
+  return data!.map(mapTemplateVersion);
 }
 
 export async function uploadTemplate(file: File): Promise<TemplateDraft> {
-  await pause(1600);
-  if (!/\.docx$/i.test(file.name)) {
-    throw new TemplateParseError("not_docx", `"${file.name}" isn't a Word .docx file.`);
+  const form = new FormData();
+  form.append("file", file);
+  const { data, response, error } = await api.POST("/api/templates/upload", {
+    body: form as unknown as { file: string },
+    bodySerializer: () => form,
+  });
+  if (response.status === 401) {
+    cachedUser = null;
+    throw new SessionExpiredError();
   }
-  if (/draft/i.test(file.name)) {
-    throw new TemplateParseError(
-      "no_fields",
-      `We couldn't find any fields in "${file.name}". Is it the candidate report template?`,
-    );
+  if (!response.ok) {
+    const parseError = extractTemplateParseError(error);
+    if (parseError) throw parseError;
+    throw new Error(extractErrorMessage(error, "Unable to read the uploaded template."));
   }
-  const fields = structuredClone(sampleDraftFields);
-  const matched = new Set(fields.map((f) => f.matchedKey));
-  return {
-    draftId: crypto.randomUUID(),
-    versionNumber: Math.max(...store.templates.map((t) => t.versionNumber)) + 1,
-    fileName: file.name,
-    activeVersionNumber: activeTemplate().versionNumber,
-    dateFormat: "D MMMM YYYY",
-    instructions: [],
-    fields,
-    activeFields: sampleActiveFields,
-    droppedLabels: sampleActiveFields.filter((f) => !matched.has(f.key)).map((f) => f.label),
-  };
+  return mapTemplateDraft(data!);
+}
+
+export async function cancelTemplateDraft(draftId: string): Promise<void> {
+  const { response, error } = await api.DELETE("/api/templates/drafts/{draft_id}", {
+    params: { path: { draft_id: draftId } },
+  });
+  if (response.status === 401) {
+    cachedUser = null;
+    throw new SessionExpiredError();
+  }
+  if (response.status === 404 || response.status === 410) {
+    return;
+  }
+  if (!response.ok) {
+    throw new Error(extractErrorMessage(error, "Unable to cancel template draft."));
+  }
 }
 
 export async function confirmTemplateDraft(draft: TemplateDraft): Promise<TemplateVersion> {
-  const user = currentStubUser();
-  await pause(400);
-  store.templates.forEach((t) => (t.status = "archived"));
-  const version: TemplateVersion = {
-    id: `t-${draft.versionNumber}`,
-    versionNumber: draft.versionNumber,
-    status: "active",
-    fileName: draft.fileName,
-    fieldCount: draft.fields.length,
-    reportCount: 0,
-    uploadedByName: user.name,
-    createdAt: new Date().toISOString(),
-  };
-  store.templates.push(version);
-  return version;
+  const { data, response, error } = await api.POST("/api/templates/drafts/{draft_id}/confirm", {
+    params: { path: { draft_id: draft.draftId } },
+    body: {
+      fields: draft.fields.map((field) => ({
+        key: field.key,
+        matched_key: field.matchedKey,
+        rule: field.rule,
+      })),
+      instruction_ids: draft.instructions.map((inst) => inst.id),
+    },
+  });
+  if (response.status === 401) {
+    cachedUser = null;
+    throw new SessionExpiredError();
+  }
+  if (response.status === 404 || response.status === 410) {
+    throw new DraftExpiredError(
+      extractErrorMessage(error, "This template draft expired. Please upload the .docx again."),
+    );
+  }
+  assertOk(response, error, "Unable to confirm template.");
+  return mapTemplateVersion(data!);
 }
 
-export async function reactivateTemplate(templateId: string): Promise<void> {
-  await pause(300);
-  store.templates.forEach((t) => (t.status = t.id === templateId ? "active" : "archived"));
+export async function reactivateTemplate(templateId: string): Promise<TemplateVersion> {
+  const { data, response, error } = await api.POST("/api/templates/{template_id}/reactivate", {
+    params: { path: { template_id: templateId } },
+  });
+  assertOk(response, error, "Unable to reactivate template version.");
+  return mapTemplateVersion(data!);
 }

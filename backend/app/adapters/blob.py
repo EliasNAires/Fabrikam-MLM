@@ -1,5 +1,6 @@
 from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from azure.identity.aio import DefaultAzureCredential
+from azure.storage.blob import ContentSettings
 from azure.storage.blob.aio import BlobServiceClient
 
 from app.config import Settings
@@ -29,6 +30,47 @@ async def ensure_container_exists(settings: Settings) -> None:
         try:
             await container_client.create_container()
         except ResourceExistsError:
+            pass
+
+
+async def upload_blob(
+    settings: Settings,
+    blob_path: str,
+    data: bytes,
+    *,
+    content_type: str | None = None,
+) -> None:
+    client = create_blob_service_client(settings)
+    content_settings = ContentSettings(content_type=content_type) if content_type else None
+    async with client:
+        container_client = client.get_container_client(settings.azure_storage_container)
+        try:
+            await container_client.upload_blob(
+                name=blob_path,
+                data=data,
+                overwrite=True,
+                content_settings=content_settings,
+            )
+        except ResourceNotFoundError:
+            try:
+                await container_client.create_container()
+            except ResourceExistsError:
+                pass
+            await container_client.upload_blob(
+                name=blob_path,
+                data=data,
+                overwrite=True,
+                content_settings=content_settings,
+            )
+
+
+async def delete_blob(settings: Settings, blob_path: str) -> None:
+    client = create_blob_service_client(settings)
+    async with client:
+        container_client = client.get_container_client(settings.azure_storage_container)
+        try:
+            await container_client.delete_blob(blob_path)
+        except ResourceNotFoundError:
             pass
 
 

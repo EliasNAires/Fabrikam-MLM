@@ -109,10 +109,115 @@ export interface paths {
         patch: operations["update_position_api_positions__position_id__patch"];
         trace?: never;
     };
+    "/api/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Templates */
+        get: operations["list_templates_api_templates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload Template */
+        post: operations["upload_template_api_templates_upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/drafts/{draft_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel Template Draft */
+        delete: operations["cancel_template_draft_api_templates_drafts__draft_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/drafts/{draft_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Template Draft */
+        post: operations["confirm_template_draft_api_templates_drafts__draft_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{template_id}/reactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reactivate Template */
+        post: operations["reactivate_template_api_templates__template_id__reactivate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActiveFieldOptionResponse */
+        ActiveFieldOptionResponse: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Rule
+             * @enum {string}
+             */
+            rule: "leave_blank" | "remove_line";
+        };
+        /** Body_upload_template_api_templates_upload_post */
+        Body_upload_template_api_templates_upload_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+        };
         /** CandidateRowResponse */
         CandidateRowResponse: {
             /**
@@ -145,12 +250,72 @@ export interface components {
             /** Duplicate Of */
             duplicate_of: string[];
         };
+        /** ConfirmFieldPayload */
+        ConfirmFieldPayload: {
+            /** Key */
+            key: string;
+            /** Matched Key */
+            matched_key?: string | null;
+            /**
+             * Rule
+             * @enum {string}
+             */
+            rule: "leave_blank" | "remove_line";
+        };
+        /** ConfirmTemplateRequest */
+        ConfirmTemplateRequest: {
+            /** Fields */
+            fields: components["schemas"]["ConfirmFieldPayload"][];
+            /** Instruction Ids */
+            instruction_ids?: string[];
+        };
         /** CreatePositionRequest */
         CreatePositionRequest: {
             /** Job Title */
             job_title: string;
             /** Hiring Company */
             hiring_company: string;
+        };
+        /** DraftFieldResponse */
+        DraftFieldResponse: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "single" | "list" | "section_list" | "section_nested";
+            /** Kind Label */
+            kind_label: string;
+            /** Section */
+            section: string | null;
+            /** Lock */
+            lock: ("contact" | "manual") | null;
+            /** Matched Key */
+            matched_key: string | null;
+            /**
+             * Match Kind
+             * @enum {string}
+             */
+            match_kind: "same_label" | "suggested" | "new";
+            /**
+             * Rule
+             * @enum {string}
+             */
+            rule: "leave_blank" | "remove_line";
+            /** Placeholder */
+            placeholder?: string | null;
+        };
+        /** DraftInstructionResponse */
+        DraftInstructionResponse: {
+            /** Id */
+            id: string;
+            /** Text */
+            text: string;
+            /** Anchors */
+            anchors: string[];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -231,6 +396,55 @@ export interface components {
             candidate_count: number;
             /** Ready Count */
             ready_count: number;
+        };
+        /** TemplateDraftResponse */
+        TemplateDraftResponse: {
+            /** Draft Id */
+            draft_id: string;
+            /** Version Number */
+            version_number: number;
+            /** File Name */
+            file_name: string;
+            /** Active Version Number */
+            active_version_number: number;
+            /** Date Format */
+            date_format: string | null;
+            /** Instructions */
+            instructions: components["schemas"]["DraftInstructionResponse"][];
+            /** Fields */
+            fields: components["schemas"]["DraftFieldResponse"][];
+            /** Active Fields */
+            active_fields: components["schemas"]["ActiveFieldOptionResponse"][];
+            /** Dropped Labels */
+            dropped_labels: string[];
+        };
+        /** TemplateVersionResponse */
+        TemplateVersionResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version Number */
+            version_number: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "archived";
+            /** File Name */
+            file_name: string;
+            /** Field Count */
+            field_count: number;
+            /** Report Count */
+            report_count: number;
+            /** Uploaded By Name */
+            uploaded_by_name: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** UpdatePositionRequest */
         UpdatePositionRequest: {
@@ -513,6 +727,154 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PositionSummaryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_templates_api_templates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateVersionResponse"][];
+                };
+            };
+        };
+    };
+    upload_template_api_templates_upload_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_template_api_templates_upload_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateDraftResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_template_draft_api_templates_drafts__draft_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_template_draft_api_templates_drafts__draft_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmTemplateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reactivate_template_api_templates__template_id__reactivate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateVersionResponse"];
                 };
             };
             /** @description Validation Error */

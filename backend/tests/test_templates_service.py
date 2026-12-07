@@ -1,0 +1,406 @@
+import uuid
+from io import BytesIO
+from typing import Any
+
+import pytest
+from docx import Document
+
+from app.services.docx_outline import TemplateParseError
+from app.services.templates import (
+    ConfirmFieldInput,
+    ConfirmTemplateInput,
+    DraftExpiredError,
+    DraftForbiddenError,
+    DraftNotFoundError,
+    DraftStore,
+    TemplateValidationError,
+    finalize_template_schema,
+    parse_and_match_template,
+)
+
+
+def _sample_docx() -> bytes:
+    doc = Document()
+    doc.add_paragraph("Candidate Name")
+    table = doc.add_table(rows=3, cols=2)
+    table.cell(0, 0).text = "Email"
+    table.cell(0, 1).text = ""
+    table.cell(1, 0).text = "Family status"
+    table.cell(1, 1).text = ""
+    table.cell(2, 0).text = "Notice period"
+    table.cell(2, 1).text = ""
+    doc.add_paragraph("[Write your comments on the candidate here.]")
+    doc.add_paragraph("List education oldest first.")
+    buf = BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+class RecordingAIClient:
+    """Test double at the AI adapter boundary recording every structured call."""
+
+    def __init__(
+        self,
+        *,
+        parse_result: dict[str, Any],
+        match_result: dict[str, Any] | None = None,
+    ) -> None:
+        self._parse_result = parse_result
+        self._match_result = match_result or {"matches": []}
+        self.calls: list[dict[str, Any]] = []
+
+    async def generate_structured(
+        self,
+        *,
+        instructions: str,
+        input_text: str,
+        schema: dict[str, Any],
+    ) -> dict[str, Any]:
+        self.calls.append(
+            {
+                "instructions": instructions,
+                "input_text": input_text,
+                "schema_title": schema.get("title"),
+            }
+        )
+        if schema.get("title") == "TemplateFieldMatches":
+            return self._match_result
+        return self._parse_result
+
+
+def _parsed_payload_with_fields() -> dict[str, Any]:
+    return {
+        "date_format": "D MMMM YYYY",
+        "cover_metadata": [
+            {
+                "kind": "date",
+                "label": "Date",
+                "anchor": "p0",
+                "fill_pattern": "label_value",
+                "placeholder": None,
+            }
+        ],
+        "fields": [
+            {
+                "label": "Email:",
+                "kind": "single",
+                "kind_label": "Contact detail",
+                "section": "Personal Details",
+                "anchor": "t0_r0_c1",
+                "label_anchor": "t0_r0_c0",
+                "fill_pattern": "table_cell",
+                "placeholder": None,
+                "extra_example_anchors": [],
+                "lock": "contact",
+                "default_rule": "remove_line",  # lock must override to leave_blank
+            },
+            {
+                "label": "Family status",
+                "kind": "single",
+                "kind_label": "Single value",
+                "section": "Personal Details",
+                "anchor": "t0_r1_c1",
+                "label_anchor": "t0_r1_c0",
+                "fill_pattern": "table_cell",
+                "placeholder": None,
+                "extra_example_anchors": [],
+                "lock": None,
+                "default_rule": "leave_blank",
+            },
+            {
+                "label": "Notice period",
+                "kind": "single",
+                "kind_label": "Single value",
+                "section": "Personal Details",
+                "anchor": "t0_r2_c1",
+                "label_anchor": "t0_r2_c0",
+                "fill_pattern": "table_cell",
+                "placeholder": None,
+                "extra_example_anchors": [],
+                "lock": None,
+                "default_rule": "leave_blank",
+            },
+            {
+                "label": "Consultant comments",
+                "kind": "single",
+                "kind_label": "Filled in by hand",
+                "section": "Comments",
+                "anchor": "p1",
+                "label_anchor": None,
+                "fill_pattern": "whole_line",
+                "placeholder": "[Write your comments on the candidate here.]",
+                "extra_example_anchors": [],
+                "lock": "manual",
+                "default_rule": "remove_line",  # lock must override to leave_blank/keep_placeholder
+            },
+        ],
+        "instructions": [
+            {
+                "text": "List education oldest first.",
+                "anchors": ["p2"],
+            }
+        ],
+    }
+
+
+async def test_bootstrap_skips_pass_2_and_enforces_lock_defaults() -> None:
+    ai = RecordingAIClient(parse_result=_parsed_payload_with_fields())
+
+    draft = await parse_and_match_template(
+        docx_bytes=_sample_docx(),
+        file_name="v1.docx",
+        active_schema=None,
+        ai_client=ai,
+    )
+
+    assert len(ai.calls) == 1  # parse only; Pass 2 skipped on bootstrap
+    assert draft.date_format == "D MMMM YYYY"
+    assert len(draft.fields) == 4
+    assert len({f.key for f in draft.fields}) == 4
+    assert all(f.match_kind == "new" and f.matched_key is None for f in draft.fields)
+
+    by_label = {f.label: f for f in draft.fields}
+    assert by_label["Email:"].lock == "contact"
+    assert by_label["Email:"].rule == "leave_blank"
+    assert by_label["Consultant comments"].lock == "manual"
+    assert by_label["Consultant comments"].rule == "leave_blank"
+
+
+async def test_pass_1_exact_match_skips_pass_2_when_all_fields_match() -> None:
+    active_schema = {
+        "fields": [
+            {"key": "contact_email", "label": "Email", "missing_policy": "leave_blank"},
+            {"key": "family_status", "label": "Family Status", "missing_policy": "remove_line"},
+            {"key": "notice_period", "label": "Notice period", "missing_policy": "remove_line"},
+            {
+                "key": "comments",
+                "label": "Consultant comments",
+                "missing_policy": "keep_placeholder",
+            },
+        ]
+    }
+    ai = RecordingAIClient(parse_result=_parsed_payload_with_fields())
+
+    draft = await parse_and_match_template(
+        docx_bytes=_sample_docx(),
+        file_name="v2.docx",
+        active_schema=active_schema,
+        ai_client=ai,
+    )
+
+    assert len(ai.calls) == 1  # zero-AI fast path: 100% matched by Pass 1
+    by_label = {f.label: f for f in draft.fields}
+    assert by_label["Email:"].matched_key == "contact_email"
+    assert by_label["Email:"].match_kind == "same_label"
+    assert by_label["Email:"].label == "Email:"  # new visible label preserved
+    assert by_label["Family status"].matched_key == "family_status"
+    assert by_label["Family status"].rule == "remove_line"  # inherited from active
+    assert by_label["Notice period"].matched_key == "notice_period"
+    assert by_label["Notice period"].rule == "remove_line"
+
+
+async def test_pass_2_semantic_match_runs_only_for_unmatched_and_prevents_collisions() -> None:
+    active_schema = {
+        "fields": [
+            {"key": "contact_email", "label": "Email", "missing_policy": "leave_blank"},
+            {"key": "marital_status", "label": "Marital status", "missing_policy": "remove_line"},
+            {"key": "comments", "label": "Comments", "missing_policy": "keep_placeholder"},
+        ]
+    }
+    # AI erroneously suggests the same active key ("marital_status") for two draft fields;
+    # 1:1 enforcement must grant it only once and treat the second as new.
+    ai = RecordingAIClient(
+        parse_result=_parsed_payload_with_fields(),
+        match_result={
+            "matches": [
+                {"draft_label": "Family status", "matched_active_key": "marital_status"},
+                {"draft_label": "Notice period", "matched_active_key": "marital_status"},
+                {"draft_label": "Consultant comments", "matched_active_key": "comments"},
+            ]
+        },
+    )
+
+    draft = await parse_and_match_template(
+        docx_bytes=_sample_docx(),
+        file_name="v2.docx",
+        active_schema=active_schema,
+        ai_client=ai,
+    )
+
+    assert len(ai.calls) == 2  # Pass 1 matched Email; Pass 2 ran for the remaining fields
+    pass2_input = ai.calls[1]["input_text"]
+    assert "contact_email" not in pass2_input  # already claimed in Pass 1
+    assert "marital_status" in pass2_input
+
+    by_label = {f.label: f for f in draft.fields}
+    assert by_label["Email:"].match_kind == "same_label"
+    assert by_label["Family status"].match_kind == "suggested"
+    assert by_label["Family status"].matched_key == "marital_status"
+    assert by_label["Family status"].rule == "remove_line"
+    assert by_label["Family status"].label == "Family status"
+    assert by_label["Notice period"].match_kind == "new"
+    assert by_label["Notice period"].matched_key is None
+    assert by_label["Consultant comments"].matched_key == "comments"
+    assert by_label["Consultant comments"].match_kind == "suggested"
+
+
+async def test_raises_no_fields_when_parser_finds_no_cv_fields() -> None:
+    ai = RecordingAIClient(
+        parse_result={
+            "date_format": None,
+            "cover_metadata": [],
+            "fields": [],
+            "instructions": [],
+        }
+    )
+
+    with pytest.raises(TemplateParseError) as exc_info:
+        await parse_and_match_template(
+            docx_bytes=_sample_docx(),
+            file_name="empty.docx",
+            active_schema=None,
+            ai_client=ai,
+        )
+
+    assert exc_info.value.code == "no_fields"
+
+
+async def test_finalize_omits_dismissed_items_and_enforces_guardrails() -> None:
+    active_schema = {
+        "fields": [
+            {"key": "contact_email", "label": "Email", "missing_policy": "leave_blank"},
+            {"key": "marital_status", "label": "Marital status", "missing_policy": "remove_line"},
+        ]
+    }
+    ai = RecordingAIClient(
+        parse_result=_parsed_payload_with_fields(),
+        match_result={
+            "matches": [{"draft_label": "Family status", "matched_active_key": "marital_status"}]
+        },
+    )
+    draft = await parse_and_match_template(
+        docx_bytes=_sample_docx(),
+        file_name="v2.docx",
+        active_schema=active_schema,
+        ai_client=ai,
+    )
+    by_label = {f.label: f for f in draft.fields}
+    email_f = by_label["Email:"]
+    family_f = by_label["Family status"]
+    notice_f = by_label["Notice period"]
+    manual_f = by_label["Consultant comments"]
+
+    # Dismiss Notice period and the instruction, keep Email, Family status, and Consultant comments
+    finalized = finalize_template_schema(
+        draft=draft,
+        confirmation=ConfirmTemplateInput(
+            fields=[
+                ConfirmFieldInput(
+                    key=email_f.key, matched_key="contact_email", rule="leave_blank"
+                ),
+                ConfirmFieldInput(
+                    key=family_f.key, matched_key="marital_status", rule="remove_line"
+                ),
+                ConfirmFieldInput(key=manual_f.key, matched_key=None, rule="leave_blank"),
+            ],
+            instruction_ids=[],
+        ),
+    )
+
+    assert finalized["date_format"] == "D MMMM YYYY"
+    assert finalized["instructions"] == []
+    assert [f["key"] for f in finalized["fields"]] == [
+        "contact_email",
+        "marital_status",
+        manual_f.key,
+    ]
+    assert finalized["fields"][1]["label"] == "Family status"  # new label preserved
+    assert finalized["fields"][2]["missing_policy"] == "keep_placeholder"
+
+    # Guardrail 1: zero remaining CV fields (only manual slot left) is rejected
+    with pytest.raises(TemplateValidationError, match="at least one"):
+        finalize_template_schema(
+            draft=draft,
+            confirmation=ConfirmTemplateInput(
+                fields=[ConfirmFieldInput(key=manual_f.key, matched_key=None, rule="leave_blank")],
+                instruction_ids=[],
+            ),
+        )
+
+    # Guardrail 2: contact lock cannot be set to remove_line
+    with pytest.raises(TemplateValidationError, match="locked"):
+        finalize_template_schema(
+            draft=draft,
+            confirmation=ConfirmTemplateInput(
+                fields=[
+                    ConfirmFieldInput(
+                        key=email_f.key, matched_key="contact_email", rule="remove_line"
+                    ),
+                ],
+                instruction_ids=[],
+            ),
+        )
+
+    # Guardrail 3: manual lock cannot be set to remove_line
+    with pytest.raises(TemplateValidationError, match="locked"):
+        finalize_template_schema(
+            draft=draft,
+            confirmation=ConfirmTemplateInput(
+                fields=[
+                    ConfirmFieldInput(
+                        key=email_f.key, matched_key="contact_email", rule="leave_blank"
+                    ),
+                    ConfirmFieldInput(key=manual_f.key, matched_key=None, rule="remove_line"),
+                ],
+                instruction_ids=[],
+            ),
+        )
+
+    # Guardrail 4: duplicate matched_key breaks 1:1 uniqueness
+    with pytest.raises(TemplateValidationError, match="unique"):
+        finalize_template_schema(
+            draft=draft,
+            confirmation=ConfirmTemplateInput(
+                fields=[
+                    ConfirmFieldInput(
+                        key=family_f.key, matched_key="marital_status", rule="remove_line"
+                    ),
+                    ConfirmFieldInput(
+                        key=notice_f.key, matched_key="marital_status", rule="leave_blank"
+                    ),
+                ],
+                instruction_ids=[],
+            ),
+        )
+
+
+def test_draft_store_enforces_owner_check_and_30m_ttl() -> None:
+    now = 1_000.0
+    store = DraftStore(ttl_seconds=1800, clock=lambda: now)
+    owner_id = uuid.uuid4()
+    other_id = uuid.uuid4()
+
+    draft_id = store.put(
+        docx_bytes=b"docx",
+        file_name="v2.docx",
+        version_number=2,
+        active_version_number=1,
+        uploaded_by=owner_id,
+        parsed=None,  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(DraftForbiddenError):
+        store.get(draft_id, owner_id=other_id)
+
+    # Owner can still read it after non-owner attempt
+    stored = store.get(draft_id, owner_id=owner_id)
+    assert stored.file_name == "v2.docx"
+
+    # Unknown draft raises DraftNotFoundError
+    with pytest.raises(DraftNotFoundError):
+        store.get("nonexistent", owner_id=owner_id)
+
+    # Advance clock past 30 minutes -> raises DraftExpiredError (410)
+    now += 1801.0
+    with pytest.raises(DraftExpiredError):
+        store.get(draft_id, owner_id=owner_id)

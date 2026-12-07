@@ -24,7 +24,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { confirmTemplateDraft, listTemplates, reactivateTemplate, TemplateParseError, uploadTemplate } from "@/lib/data";
+import {
+  cancelTemplateDraft,
+  confirmTemplateDraft,
+  DraftExpiredError,
+  listTemplates,
+  reactivateTemplate,
+  TemplateParseError,
+  uploadTemplate,
+} from "@/lib/data";
 import { formatDate, plural } from "@/lib/format";
 import type { TemplateDraft, TemplateVersion } from "@/lib/types";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
@@ -76,12 +84,24 @@ function ManageTemplates() {
       <AppShell breadcrumbs={[{ label: "Report templates" }, { label: `v${upload.draft.versionNumber} draft` }]}>
         <ReviewConfirm
           draft={upload.draft}
-          onCancel={() => setUpload({ kind: "idle" })}
+          onCancel={async () => {
+            const draftId = upload.draft.draftId;
+            setUpload({ kind: "idle" });
+            try {
+              await cancelTemplateDraft(draftId);
+            } catch (error) {
+              reportError(error);
+            }
+          }}
           onConfirm={async (draft) => {
             let version;
             try {
               version = await confirmTemplateDraft(draft);
             } catch (error) {
+              if (error instanceof DraftExpiredError) {
+                setUpload({ kind: "error", message: error.message });
+                return;
+              }
               throw new Error(reportError(error));
             }
             setUpload({ kind: "idle" });
@@ -126,6 +146,10 @@ function ManageTemplates() {
           </Alert>
         ) : !versions ? (
           <Skeleton className="h-56" />
+        ) : versions.length === 0 ? (
+          <div className="rounded-lg border bg-card p-6 text-center text-sm text-muted-foreground">
+            No report template has been uploaded yet. Upload Fabrikam&apos;s Word template above to create v1.
+          </div>
         ) : (
           <VersionsTable versions={versions} onReactivate={setToReactivate} />
         )}
@@ -250,7 +274,8 @@ function ReadingTemplate({ fileName, activeVersion }: { fileName: string; active
   return (
     <div className="rounded-lg border bg-card p-6" aria-busy>
       <p className="text-[13px] text-muted-foreground" aria-live="polite">
-        Reading &quot;{fileName}&quot;… finding fields and matching them to v{activeVersion}.
+        Reading &quot;{fileName}&quot;…{" "}
+        {activeVersion ? `finding fields and matching them to v${activeVersion}.` : "finding fields."}
       </p>
       <div className="mt-5 space-y-5">
         {[0, 1, 2, 3].map((row) => (
