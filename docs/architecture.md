@@ -1,6 +1,6 @@
 # System Architecture
 
-High-level system architecture for the **Fabrikam Candidate Report Generator**. Behavioral requirements are defined in [`functional-spec.md`](functional-spec.md), the data model in [`erd.md`](erd.md), the batch processing flow in [`sequence.md`](sequence.md), and template ingestion/versioning in [`template_management.md`](template_management.md).
+High-level system architecture for the **Fabrikam Candidate Report Generator**. Behavioral requirements are defined in [`functional-spec.md`](functional-spec.md), the data model in [`erd.md`](erd.md), the batch processing flow in [`sequence.md`](sequence.md), the CV extraction and `.docx` rendering pipeline in [`cv-to-reports.md`](cv-to-reports.md), and template ingestion/versioning in [`template_management.md`](template_management.md).
 
 ## Component & Deployment Diagram
 

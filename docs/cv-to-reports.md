@@ -1,0 +1,103 @@
+# CV Extraction & Report Rendering Pipeline
+
+Architecture and workflow guide for how **Fabrikam Candidate Report Generator** ingests PDF CVs, validates and extracts candidate data dynamically against `TEMPLATE.schema` within the 10,000 TPM Azure OpenAI limit, renders formatted `.docx` reports via XML node cloning, streams live status over SSE, and serves authenticated downloads.
+
+> **Source of Truth:** Aligns with [`README.md`](../README.md), [`docs/erd.md`](erd.md), [`docs/sequence.md`](sequence.md), and [`docs/template_management.md`](template_management.md).
+
+---
+
+## 1. End-to-End Processing Pipeline
+
+Each uploaded PDF runs as an isolated background job in FastAPI's single-instance `asyncio.Queue` worker pool. CPU-bound PDF (`pymupdf`) and Word (`python-docx`) work runs inside `asyncio.to_thread` so the event loop and SSE stream remain responsive.
+
+```mermaid
+flowchart TD
+    A[Upload PDF Batch<br/>with client_id per file] --> B{Pre-AI File Checks<br/>%PDF-, <=10MB, <=25 files,<br/>readable & unencrypted}
+    B -- Invalid --> F1[SSE: Failed - Couldn't read<br/>Nothing saved]
+    B -- Valid --> C[Snapshot Active template_id<br/>& Enqueue Job]
+    C --> D[pymupdf Text Extraction<br/>asyncio.to_thread]
+    D --> E{Extracted text<br/>>= 100 chars?}
+    E -- Yes --> G1[Text-First Payload<br/>Low tokens]
+    E -- No --> G2[Vision Fallback<br/>150 DPI, max 5 pages PNG]
+    G1 --> H{skip_validation?}
+    G2 --> H
+    H -- No --> I[AI Call 1: Classify<br/>is_cv & is_english<br/>/responses, store: false]
+    H -- Yes --> K
+    I -- False --> F2[SSE: Flagged - Not a CV / Non-English<br/>Nothing saved, session-only]
+    I -- True --> K[AI Call 2: Dynamic Extract<br/>Schema from TEMPLATE.schema<br/>+ full_name, current_role, current_company]
+    K --> L[Deterministic .docx Renderer<br/>python-docx XML cloning,<br/>missing-field rules & locks]
+    L --> M[Upload PDF + .docx to Blob<br/>Commit Candidate + Report to DB]
+    M --> N[SSE: Ready<br/>Broadcast to Position viewers]
+```
+
+---
+
+## 2. Step-by-Step Stages
+
+### 2.1 PDF Ingestion, Text-First Extraction & Validation Gate
+* **Pre-AI File Checks (Zero Tokens):** Reject non-PDFs (magic bytes `%PDF-`), files over **10 MB**, batches over **25 files**, corrupt files, password-protected PDFs, and 0-page PDFs before queuing. Failures isolate strictly to the invalid file.
+* **Text-First with Vision Fallback:** `pymupdf` extracts raw text first. If stripped text is `< 100` characters (scanned/image-only PDF), `pymupdf` renders pages to PNG at **150 DPI**, capped at **5 pages** (logging a non-PII warning if truncated).
+* **Two-Call Validation Gate (`is_cv`, `is_english`):** Sends only the first ~2,000 characters (or **Page 1** only for scanned PDFs) to `/responses` (`"store": false`, `max_output_tokens=150` or `500` on reasoning models). The language prompt evaluates only main prose and section headings—ignoring foreign names, street addresses, cities, and university names.
+* **Process Anyway Override:** Flagged files are never saved server-side. If the consultant clicks **Process anyway**, the browser resends the `File` from tab memory with `skip_validation=true` to bypass the gate.
+
+### 2.2 Dynamic Structured Extraction & 10k TPM Pacing
+* **Dynamic JSON Schema Builder:** Builds a strict Structured Outputs JSON Schema at runtime from the snapshotted `TEMPLATE.schema.fields` (scalars, repeating lists, and nested lists). Always includes `full_name` plus nullable `current_role` and `current_company` (for the UI `headline` projection); always skips `lock: "manual"` slots and auto-filled cover metadata.
+* **Grounding & Normalization:** Injects `TEMPLATE.schema.instructions` (template-scoped only, D3), enforces strict whole-CV grounding (`null`/`[]` when missing, zero hallucination, always populating applicable `fields.*` entries even when also present in top-level `full_name`/`current_role`/`current_company`), keeps employer names and role titles strictly separated in nested career blocks, and normalizes broken PDF kerning artifacts (e.g., `H e n r i k D a h l`).
+* **60-Second Sliding-Window Token Bucket:** A fixed-size `asyncio.Queue` worker pool gates every AI call against `OPENAI_TPM_LIMIT` (default `10000`). Workers reserve `estimated_input + max_output_tokens` (`2500` for extraction) up front and reconcile with `usage.total_tokens` after completion. When the bucket is full, the worker emits SSE **`Waiting for AI capacity`** and automatically restores the active stage (`Validating` / `Extracting`) once capacity frees up.
+* **3-Try `429` Retry Loop:** Uses `AsyncOpenAI(max_retries=0)` so rate limits are never hidden. On HTTP `429` or transient errors, workers honor `retry-after-ms` / `Retry-After` (or exponential backoff) up to **3 tries** before marking the job `Failed`.
+
+```mermaid
+sequenceDiagram
+    participant W as Worker Pool (asyncio.Queue)
+    participant B as 60s Token Bucket (OPENAI_TPM_LIMIT)
+    participant AI as Azure OpenAI (/responses, store: false)
+    participant SSE as Position SSE Stream
+
+    W->>B: Request reservation (est_input + max_output_tokens)
+    alt Bucket full
+        B-->>W: Wait (oldest reservation expiry)
+        W-->>SSE: Live: Waiting for AI capacity
+        W->>B: Retry reservation when window frees
+    end
+    B-->>W: Reserved
+    loop Up to 3 tries
+        W->>AI: POST /responses (max_retries=0)
+        alt HTTP 429 / Transient Error
+            AI-->>W: 429 + Retry-After
+            W->>W: Sleep Retry-After / backoff
+        else 200 OK
+            AI-->>W: Structured JSON + usage.total_tokens
+            W->>B: Reconcile actual token usage
+        end
+    end
+```
+
+### 2.3 Deterministic `.docx` XML-Cloning Renderer
+* **Pre-Resolved Pointers & Reverse-Order Mutation:** Opens the template `.docx` from Blob Storage and resolves all `lxml` element references up front before mutating, applying structural deletions/insertions in **reverse document order** (bottom-to-top, executing clones before deletions when a generator instruction shares an anchor with a prototype row and borrowing body styling from the first non-instruction example row) so paragraph/row indices never shift.
+* **Four Word Fill Patterns & Run-Split Handling:** Preserves exact fonts, indents, and spacing across whole-line placeholders, label + value lines, two-column tables, and inline placeholders (matching against concatenated paragraph text and writing into the first run while clearing extra runs).
+* **Cover Metadata & `date_format` Fallback:** Auto-fills `job_title`, `hiring_company`, `Date` (using `TEMPLATE.schema.date_format`, falling back to `"%-d %B %Y"` if `null` or invalid), and `Prepared by` (`REPORT.generated_by` user email).
+* **XML Node Cloning & Template-Scoped Bolding:** Uses `copy.deepcopy()` on prototype `<w:p>` / `<w:tr>` nodes for repeating and nested lists (supporting single-role and multi-role career blocks), deletes prototype/example rows, and strips all `TEMPLATE.schema.instructions` paragraphs. Applies `run.bold = True` via `is_primary: true` only when the active template explicitly contains a bolding instruction.
+* **Missing-Field Rules, Locks & `blank_fields[]`:**
+  * `remove_line` (unlocked, `null`): Removes `<w:p>` / `<w:tr>` cleanly; excluded from `blank_fields[]`.
+  * `leave_blank` or `lock: "contact"` (`null`): Keeps label blank in Word and appends visible `label` to `REPORT.blank_fields[]`.
+  * `lock: "manual"`: Kept 100% verbatim in Word; excluded from `blank_fields[]`.
+  * Empty optional list sections (`remove_section`): Deletes section heading and example rows cleanly.
+
+---
+
+## 3. Live Streaming (SSE), Lifecycle & Downloads
+
+* **Per-Position SSE (`/api/positions/{id}/events`):** Served via FastAPI `StreamingResponse` (`text/event-stream`) through a dedicated unbuffered Next.js Route Handler (`Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, initial `: connected\n\n` flush + 15s `: ping\n\n` heartbeats).
+  * **Uploader-only events** (`Queued`, `Validating`, `Extracting`, `Generating`, `Waiting for AI capacity`, `Flagged`, `Failed`) filter by `user_id` and key by `client_id`.
+  * **Shared Position events** (`Ready` candidate created, regeneration status updates) broadcast to all viewers.
+  * On `EventSource` reconnect, the frontend triggers a `GET /api/positions/{id}` re-sync so no `Ready` candidate is missed.
+* **Commit-on-Success & Regeneration Safety:** For new uploads, write PDF + `.docx` to Blob Storage before committing PostgreSQL (cleaning up blobs on DB failure). On regeneration (single or `Regenerate all`) or CV update (full replacement, D6), new blobs are written to unique paths and the previous `.docx` and data remain intact until DB commit succeeds. Concurrent regenerations are guarded by an atomic conditional SQL `UPDATE` (`status NOT IN ('queued', 'validating', 'extracting', 'generating')`): single regen returns `409 Conflict`, while `Regenerate all` silently skips busy candidates (even when only 1 candidate is targeted).
+* **Duplicate Detection & Downloads:** Same-position duplicate names are computed deterministically on demand (`duplicate_of[]`, non-blocking badge). Individual `.docx` and Position batch `.zip` downloads stream through authenticated endpoints (`get_current_user`); batch `.zip` sanitizes filenames and deduplicates collisions case-insensitively (e.g., `Henrik_Dahl.docx`, `Henrik_Dahl_2.docx`).
+
+---
+
+## 4. Three-Track Verification Strategy
+
+1. **Track 1 — Automated Tests (`MOCK_AI=true`):** Runs real `pymupdf` and `python-docx` against a deterministic mock AI provider supporting filename/content edge-case triggers (`cover_letter`, `non_english`/`german`, `missing_contact`, `rate_limit` raising and retrying a real `RateLimitError`) and 100% synthetic in-memory PDFs. Gates: `uv run pytest`, `uv run ruff check`, `npm test`, `npm run lint`, `npm run build`.
+2. **Track 2 — Live Sanity Check (`MOCK_AI=false`):** Executed via `AI_PROFILE=personal` (`gpt-5.1-2025-11-13`, `"store": false`) against Fabrikam's template versions and sample CVs (including European English CVs with non-English names/addresses, a cover letter, and a 150 DPI scanned Vision PDF), followed by visual inspection via LibreOffice PDF/PNG rendering.
+3. **Track 3 — Calibration & Stress Check:** Measures real per-stage timings (`Validating`, `Extracting`, `Generating`) to calibrate the live UI ETA (D15), verifies 5+ CV batch pacing under `10,000` TPM, and tests against synthetic unseen `.docx` templates.

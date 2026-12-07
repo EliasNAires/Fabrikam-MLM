@@ -1,6 +1,6 @@
 # Entity-Relationship Diagram (ERD)
 
-Logical data model for the **Fabrikam Candidate Report Generator**. Behavior is defined in [`functional-spec.md`](functional-spec.md) and template ingestion/versioning in [`template_management.md`](template_management.md); this document only describes how that behavior is stored.
+Logical data model for the **Fabrikam Candidate Report Generator**. Behavior is defined in [`functional-spec.md`](functional-spec.md), template ingestion/versioning in [`template_management.md`](template_management.md), and the CV extraction/rendering pipeline in [`cv-to-reports.md`](cv-to-reports.md); this document only describes how that behavior is stored.
 
 ```mermaid
 erDiagram
@@ -56,7 +56,7 @@ erDiagram
 ## What Is Saved (and What Is Not)
 
 * **Only successful work is saved.** A Candidate and its Report are created together once the first report is generated. Flagged and failed uploads live only in the uploader's browser session. Unconfirmed template drafts live strictly in FastAPI's in-memory draft store (owner-scoped, 30-minute TTL) and are never written to PostgreSQL or Blob Storage until the Manager clicks Confirm (which uploads `templates/{template_id}.docx` to Blob Storage before committing the PostgreSQL transaction, cleaning up the blob if the DB commit fails).
-* **Saved `REPORT.status` covers regenerations only.** An existing report shows `queued` → `extracting` → `generating` → `ready`, or `failed` with a Retry action. The previous `.docx` and data stay in place until a regeneration succeeds. Failure reasons go to Application Insights, not the database.
+* **Saved `REPORT.status` covers regenerations only.** An existing report shows `queued` → `extracting` → `generating` → `ready`, or `failed` with a Retry action. Transitions into `queued` use an atomic conditional `UPDATE` (`status NOT IN ('queued', 'validating', 'extracting', 'generating')`) so concurrent regenerations cannot race. New `.docx` (and replacement PDF) blobs are written to unique paths and the previous `.docx` and data stay intact until DB commit succeeds. Failure metadata (error type and stage timings, never PII) goes to application logs / Application Insights, not the database.
 * **Computed on demand, never stored:** `Possible duplicate` matches (`duplicate_of[]`, matching candidates' `prepared_by_email` for the same `full_name` within the Position), nullable `headline` (`"Current role · Company"` projected from `REPORT.extracted_data`), `field_count` per Template version (length of `TEMPLATE.schema.fields`), and `report_count` per Template version.
 
 ## Key Modeling Choices
@@ -65,7 +65,7 @@ erDiagram
 * **`TEMPLATE.schema` is JSON**, not a table of fields: templates contain lists and lists inside lists (e.g., Professional Career → companies → positions), and the schema is always read as a whole. Each field entry carries a permanent internal `key` (unique 1:1 within a schema, reused across versions when fields match so missing-field defaults carry over while preserving the new template's visible label, D13), its XML placement `targets[]` (`{anchor, label_anchor, fill_pattern, placeholder}` across one or more locations and four Word fill patterns, plus `extra_example_anchors` for example rows to delete), its `section`, its default missing-field rule, and an optional `lock` (`contact` | `manual` | `null`). The schema also records the template's `date_format` and any generator instructions alongside their XML paragraph indices (applied during extraction/rendering and stripped from output); untouched boilerplate and Manager-dismissed items are omitted. See [`template_management.md`](template_management.md) for the full mapping.
 * **`POSITION.created_by` and `TEMPLATE.uploaded_by`** record who created a Position or confirmed a Template version (`created_by_name` and `uploaded_by_name` are returned in API responses via `USER` joins).
 * **`REPORT.generated_by`** records the user who ran the latest generation or regeneration so `Prepared by` always prints that consultant's email (`prepared_by_email` and `template_version` are returned in API responses via `USER` and `TEMPLATE` joins).
-* **`REPORT.extracted_data`** stores the structured JSON extracted for that report so extracted values remain inspectable without re-parsing the `.docx`. It lives on Report because what gets extracted depends on the template used.
+* **`REPORT.extracted_data`** stores the structured JSON extracted for that report (`{full_name, current_role, current_company, fields: {...}}`) so extracted values and the `headline` projection remain inspectable without re-parsing the `.docx`. It lives on Report because what gets extracted depends on the template used.
 * **`CANDIDATE.full_name`** is always extracted, whatever the template asks for: it drives the duplicate check, the candidate list, and file names in the batch `.zip`.
 * **`REPORT.blank_fields`** stores the list of field labels left blank during rendering because it describes the exact file produced; its length drives the `N blank field(s)` indicator and its entries are listed in the candidate detail sheet.
 

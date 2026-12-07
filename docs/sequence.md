@@ -1,6 +1,6 @@
 # Sequence Diagrams
 
-How a batch of CVs moves through the system. Behavior is defined in [`functional-spec.md`](functional-spec.md), the data model is in [`erd.md`](erd.md), and the template upload, parsing, field-matching, and confirmation sequence lives in [`template_management.md`](template_management.md).
+How a batch of CVs moves through the system. Behavior is defined in [`functional-spec.md`](functional-spec.md), the data model is in [`erd.md`](erd.md), the CV extraction and `.docx` rendering details live in [`cv-to-reports.md`](cv-to-reports.md), and the template upload, parsing, field-matching, and confirmation sequence lives in [`template_management.md`](template_management.md).
 
 The backend runs as a **single instance** that keeps the job list and live statuses in memory, and processes CVs in the background after the upload request returns (D16).
 
@@ -20,13 +20,13 @@ sequenceDiagram
   Backend-->>Browser: Batch id
   Browser->>Backend: Open live updates (SSE)
   par A few files at the same time
-    Backend->>Backend: Read PDF text (images if scanned)
+    Backend->>Backend: Read PDF text (150 DPI Vision fallback, max 5 pages)
     Backend-->>Browser: Live: Validating
-    Backend->>AzureOpenAI: Is it an English CV? (1 or 2 calls, to measure)
+    Backend->>AzureOpenAI: Call 1 Classify: Is it an English CV? (2k chars / Page 1)
     AzureOpenAI-->>Backend: Yes
     Backend-->>Browser: Live: Extracting
-    Backend->>Database: Load active template schema
-    Backend->>AzureOpenAI: Extract these fields (+ full name)
+    Backend->>Database: Load snapshotted active template schema
+    Backend->>AzureOpenAI: Call 2 Extract: Dynamic schema (+ full_name, current_role, current_company)
     AzureOpenAI-->>Backend: Extracted data (JSON)
     Backend-->>Browser: Live: Generating
     Backend->>Backend: Fill .docx, record blank fields
@@ -96,8 +96,8 @@ sequenceDiagram
 
 ## Notes
 
-* **Live updates** use Server-Sent Events (one open connection per Position; the server pushes each status change). Each uploaded file carries a client-generated id so SSE `job` events map back to the uploader's session-only batch row (flagged and failed files are never saved server-side). The UI maps backend stages to plain labels (`Validating` → *Checking*, `Extracting` → *Reading CV*, `Generating` → *Building report*) and shows an ETA only once per-stage timings are measured. Regeneration statuses (single or `Regenerate all`) are saved on the Report, so everyone viewing the Position sees them.
+* **Live updates** use Server-Sent Events (one open connection per Position; the server pushes each status change plus 15s `: ping` heartbeats, and `EventSource` reconnects trigger a `GET /api/positions/{id}` re-sync). Each uploaded file carries a client-generated id so SSE `job` events map back to the uploader's session-only batch row (flagged and failed files are never saved server-side). The UI maps backend stages to plain labels (`Validating` → *Checking*, `Extracting` → *Reading CV*, `Generating` → *Building report*) and shows an ETA only once per-stage timings are measured. Regeneration statuses (single or `Regenerate all`) are saved on the Report with an atomic conditional-`UPDATE` guard (`409` on single, silent skip in `Regenerate all`), so everyone viewing the Position sees them.
 * **Session leave guard:** While session-only uploads are in progress or awaiting a decision (`Process anyway`, `Retry`, `Discard`), the browser warns before closing or refreshing the tab (`beforeunload`).
-* **Pacing:** several CVs run at once, but the backend tracks tokens used in the last minute and only starts the next AI call when there is room. The per-minute token limit is a configuration setting, not hardcoded.
-* **Retries:** on a 429 the backend waits the time Azure suggests and retries; a file shows `Failed` after 3 tries.
-* **One vs. two AI calls per CV** (separate CV/language check vs. combined with extraction) will be decided by measuring tokens on the sample CVs.
+* **Pacing:** several CVs run at once, but the backend reserves `estimated_input + max_output_tokens` up front in a 60-second sliding-window token bucket (`OPENAI_TPM_LIMIT`), reconciles with `usage.total_tokens` after completion, emits `Waiting for AI capacity` while waiting, and restores the active stage once capacity frees up.
+* **Retries:** on a 429 the backend honors `retry-after-ms` / `Retry-After` (or exponential backoff) and retries; a file shows `Failed` after 3 tries.
+* **Locked two-call pipeline:** Call 1 (`Classify`, `max_output_tokens=150`, or `500` on reasoning models) runs before Call 2 (`Extract`, `max_output_tokens=2500`) so non-CVs and non-English files fail fast without consuming extraction or multi-page Vision tokens. See [`cv-to-reports.md`](cv-to-reports.md).
