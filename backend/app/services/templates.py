@@ -1,14 +1,49 @@
 import asyncio
 import json
 import re
-import time
-import uuid
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from app.adapters.ai import AIClient
 from app.services.docx_outline import TemplateParseError, extract_docx_outline
+from app.services.template_drafts import (
+    DEFAULT_DRAFT_TTL_SECONDS,
+    DraftExpiredError,
+    DraftForbiddenError,
+    DraftNotFoundError,
+    DraftStore,
+    StoredDraft,
+)
+
+__all__ = [
+    "ActiveFieldOption",
+    "ConfirmFieldInput",
+    "ConfirmTemplateInput",
+    "CoverMetadataAnchor",
+    "DEFAULT_DRAFT_TTL_SECONDS",
+    "DraftExpiredError",
+    "DraftFieldItem",
+    "DraftForbiddenError",
+    "DraftInstruction",
+    "DraftNotFoundError",
+    "DraftStore",
+    "FIELD_MATCH_INSTRUCTIONS",
+    "FIELD_MATCH_JSON_SCHEMA",
+    "FieldKind",
+    "FieldLock",
+    "FillPattern",
+    "MatchKind",
+    "MissingRule",
+    "ParsedTemplateDraft",
+    "StoredDraft",
+    "TEMPLATE_PARSE_INSTRUCTIONS",
+    "TEMPLATE_PARSE_JSON_SCHEMA",
+    "TemplateValidationError",
+    "finalize_template_schema",
+    "normalize_label",
+    "parse_and_match_template",
+    "slugify_key",
+]
 
 FieldKind = Literal["single", "list", "section_list", "section_nested"]
 FieldLock = Literal["contact", "manual"] | None
@@ -17,24 +52,9 @@ MatchKind = Literal["same_label", "suggested", "new"]
 FillPattern = Literal["whole_line", "label_value", "inline", "table_cell"]
 CoverMetadataKind = Literal["job_title", "hiring_company", "date", "prepared_by"]
 
-DEFAULT_DRAFT_TTL_SECONDS = 30 * 60
-_MAX_EXPIRED_HISTORY = 500
-
 
 class TemplateValidationError(Exception):
     """Raised when a Manager confirmation payload violates template schema guardrails."""
-
-
-class DraftNotFoundError(Exception):
-    """Raised when a draft_id does not exist."""
-
-
-class DraftExpiredError(Exception):
-    """Raised when a draft_id existed but exceeded its 30-minute TTL."""
-
-
-class DraftForbiddenError(Exception):
-    """Raised when a user other than the uploader accesses a draft."""
 
 
 TEMPLATE_PARSE_INSTRUCTIONS = """\
@@ -147,12 +167,13 @@ TEMPLATE_PARSE_JSON_SCHEMA: dict[str, Any] = {
 }
 
 FIELD_MATCH_INSTRUCTIONS = """\
-Match each unmatched field from a newly uploaded Word template to at most one unclaimed
-field from the currently Active template when they represent the same candidate attribute
+Match each unmatched CV field from a newly uploaded Word template to at most one unclaimed
+CV field from the currently Active template when they represent the same candidate attribute
 (for example, "Family status" matches "Marital status", "Academic background" matches
 "Education", "Current role" matches "Current position").
 
 Rules:
+- Match by draft_key (echo each draft_key back with its matched_active_key).
 - Each active field key may be matched to at most ONE draft field (strict 1:1 matching).
 - If a draft field has no clear semantic equivalent among the unclaimed active fields,
   return null for matched_active_key.
@@ -169,8 +190,9 @@ FIELD_MATCH_JSON_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["draft_label", "matched_active_key"],
+                "required": ["draft_key", "draft_label", "matched_active_key"],
                 "properties": {
+                    "draft_key": {"type": "string"},
                     "draft_label": {"type": "string"},
                     "matched_active_key": {"type": ["string", "null"]},
                 },
@@ -262,20 +284,8 @@ class ConfirmTemplateInput:
     instruction_ids: list[str] = field(default_factory=list)
 
 
-@dataclass(frozen=True)
-class StoredDraft:
-    draft_id: str
-    docx_bytes: bytes
-    file_name: str
-    version_number: int
-    active_version_number: int
-    uploaded_by: uuid.UUID
-    parsed: ParsedTemplateDraft
-    expires_at: float
-
-
 def normalize_label(label: str) -> str:
-    cleaned = re.sub(r"[\s]+", " ", label.strip().lower())
+    cleaned = re.sub(r"\s+", " ", label.strip().lower())
     return cleaned.rstrip(":-–—.*").strip()
 
 
@@ -292,24 +302,36 @@ def slugify_key(label: str, used_keys: set[str]) -> str:
     return candidate
 
 
+def _no_fields_error(file_name: str) -> TemplateParseError:
+    return TemplateParseError(
+        code="no_fields",
+        message=(
+            f'We couldn\'t find any fields in "{file_name}". '
+            "Is it the candidate report template?"
+        ),
+    )
+
+
 def _extract_active_options(active_schema: dict[str, Any] | None) -> list[ActiveFieldOption]:
+    """Return active CV fields (manual slots are always locked and excluded from matching)."""
     if not active_schema:
         return []
-    raw_fields = active_schema.get("fields", [])
     options: list[ActiveFieldOption] = []
-    for raw in raw_fields:
+    for raw in active_schema.get("fields", []):
         if not isinstance(raw, dict):
+            continue
+        raw_lock = raw.get("lock")
+        if raw_lock == "manual":
             continue
         key = str(raw.get("key", "")).strip()
         label = str(raw.get("label", "")).strip()
         if not key or not label:
             continue
+        lock: FieldLock = "contact" if raw_lock == "contact" else None
         policy = raw.get("missing_policy") or raw.get("rule") or "leave_blank"
-        rule: MissingRule = "remove_line" if policy == "remove_line" else "leave_blank"
-        raw_lock = raw.get("lock")
-        lock: FieldLock = raw_lock if raw_lock in ("contact", "manual") else None
-        if lock is not None:
-            rule = "leave_blank"
+        rule: MissingRule = (
+            "remove_line" if lock is None and policy == "remove_line" else "leave_blank"
+        )
         options.append(ActiveFieldOption(key=key, label=label, rule=rule, lock=lock))
     return options
 
@@ -329,50 +351,9 @@ def _coerce_kind_label(kind: FieldKind, lock: FieldLock, raw_label: Any) -> str:
     }[kind]
 
 
-async def parse_and_match_template(
-    *,
-    docx_bytes: bytes,
-    file_name: str,
-    active_schema: dict[str, Any] | None,
-    ai_client: AIClient,
-) -> ParsedTemplateDraft:
-    """Validate .docx, extract XML outline, classify via AI, and run two-pass matching."""
-    outline = await asyncio.to_thread(extract_docx_outline, docx_bytes, file_name)
-    if not outline.items:
-        raise TemplateParseError(
-            code="no_fields",
-            message=f'We couldn\'t find any fields in "{file_name}". '
-            "Is it the candidate report template?",
-        )
-
-    parsed_raw = await ai_client.generate_structured(
-        instructions=TEMPLATE_PARSE_INSTRUCTIONS,
-        input_text=outline.render_for_prompt(),
-        schema=TEMPLATE_PARSE_JSON_SCHEMA,
-    )
-
-    raw_fields = parsed_raw.get("fields") or []
-    if not isinstance(raw_fields, list):
-        raw_fields = []
-
-    raw_cv_fields = [
-        f for f in raw_fields if isinstance(f, dict) and f.get("lock") != "manual"
-    ]
-    if not raw_cv_fields:
-        raise TemplateParseError(
-            code="no_fields",
-            message=f'We couldn\'t find any fields in "{file_name}". '
-            "Is it the candidate report template?",
-        )
-
-    date_format = parsed_raw.get("date_format")
-    if not isinstance(date_format, str) or not date_format.strip():
-        date_format = None
-    else:
-        date_format = date_format.strip()
-
-    cover_metadata: list[CoverMetadataAnchor] = []
-    for item in parsed_raw.get("cover_metadata") or []:
+def _parse_cover_metadata(raw_items: Any) -> tuple[CoverMetadataAnchor, ...]:
+    anchors: list[CoverMetadataAnchor] = []
+    for item in raw_items or []:
         if not isinstance(item, dict):
             continue
         kind = item.get("kind")
@@ -382,33 +363,36 @@ async def parse_and_match_template(
         fill_pattern = item.get("fill_pattern")
         if fill_pattern not in ("whole_line", "label_value", "inline", "table_cell"):
             fill_pattern = "whole_line"
-        cover_metadata.append(
+        placeholder = item.get("placeholder")
+        anchors.append(
             CoverMetadataAnchor(
                 kind=kind,
                 label=str(item.get("label") or kind).strip(),
                 anchor=anchor,
                 fill_pattern=fill_pattern,
-                placeholder=item.get("placeholder")
-                if isinstance(item.get("placeholder"), str)
-                else None,
+                placeholder=placeholder if isinstance(placeholder, str) else None,
             )
         )
+    return tuple(anchors)
 
-    instructions: list[DraftInstruction] = []
-    for idx, inst in enumerate(parsed_raw.get("instructions") or [], start=1):
+
+def _parse_instructions(raw_items: Any) -> tuple[DraftInstruction, ...]:
+    parsed: list[DraftInstruction] = []
+    for idx, inst in enumerate(raw_items or [], start=1):
         if not isinstance(inst, dict):
             continue
         text = str(inst.get("text", "")).strip()
         if not text:
             continue
-        raw_anchors = inst.get("anchors") or []
-        anchors = tuple(str(a).strip() for a in raw_anchors if str(a).strip())
-        instructions.append(DraftInstruction(id=f"inst_{idx}", text=text, anchors=anchors))
+        anchors = tuple(str(a).strip() for a in (inst.get("anchors") or []) if str(a).strip())
+        parsed.append(DraftInstruction(id=f"inst_{idx}", text=text, anchors=anchors))
+    return tuple(parsed)
 
-    # Build normalized draft entries with unique draft-local keys.
-    used_draft_keys: set[str] = set()
-    staged_fields: list[dict[str, Any]] = []
-    for item in raw_fields:
+
+def _parse_draft_fields(raw_fields: Any) -> list[DraftFieldItem]:
+    used_keys: set[str] = set()
+    items: list[DraftFieldItem] = []
+    for item in raw_fields or []:
         if not isinstance(item, dict):
             continue
         label = str(item.get("label", "")).strip()
@@ -428,129 +412,187 @@ async def parse_and_match_template(
             if lock is None and item.get("default_rule") == "remove_line"
             else "leave_blank"
         )
-        draft_key = slugify_key(label, used_draft_keys)
-        staged_fields.append(
-            {
-                "key": draft_key,
-                "label": label,
-                "kind": kind,
-                "kind_label": _coerce_kind_label(kind, lock, item.get("kind_label")),
-                "section": item.get("section").strip()
-                if isinstance(item.get("section"), str) and item.get("section").strip()
+        raw_section = item.get("section")
+        raw_label_anchor = item.get("label_anchor")
+        raw_placeholder = item.get("placeholder")
+        items.append(
+            DraftFieldItem(
+                key=slugify_key(label, used_keys),
+                label=label,
+                kind=kind,
+                kind_label=_coerce_kind_label(kind, lock, item.get("kind_label")),
+                section=raw_section.strip()
+                if isinstance(raw_section, str) and raw_section.strip()
                 else None,
-                "anchor": anchor,
-                "label_anchor": item.get("label_anchor").strip()
-                if isinstance(item.get("label_anchor"), str) and item.get("label_anchor").strip()
+                anchor=anchor,
+                label_anchor=raw_label_anchor.strip()
+                if isinstance(raw_label_anchor, str) and raw_label_anchor.strip()
                 else None,
-                "fill_pattern": fill_pattern,
-                "placeholder": item.get("placeholder")
-                if isinstance(item.get("placeholder"), str)
-                else None,
-                "extra_example_anchors": tuple(
+                fill_pattern=fill_pattern,
+                placeholder=raw_placeholder if isinstance(raw_placeholder, str) else None,
+                extra_example_anchors=tuple(
                     str(a).strip()
                     for a in (item.get("extra_example_anchors") or [])
                     if str(a).strip()
                 ),
-                "lock": lock,
-                "rule": default_rule,
-                "matched_key": None,
-                "match_kind": "new",
-            }
+                lock=lock,
+                matched_key=None,
+                match_kind="new",
+                rule=default_rule,
+            )
         )
+    return items
 
-    if not any(f["lock"] != "manual" for f in staged_fields):
-        raise TemplateParseError(
-            code="no_fields",
-            message=f'We couldn\'t find any fields in "{file_name}". '
-            "Is it the candidate report template?",
-        )
 
-    active_options = _extract_active_options(active_schema)
-    active_by_key = {opt.key: opt for opt in active_options}
+async def _match_fields_against_active(
+    *,
+    fields: list[DraftFieldItem],
+    active_options: list[ActiveFieldOption],
+    ai_client: AIClient,
+) -> tuple[list[DraftFieldItem], set[str]]:
+    """Run Pass 1 deterministic exact match, then Pass 2 AI semantic match on CV fields only."""
     claimed_active_keys: set[str] = set()
+    if not active_options:
+        return fields, claimed_active_keys
 
-    # Pass 1: Deterministic exact normalized-label match against Active template
-    if active_options:
-        active_by_norm: dict[str, list[ActiveFieldOption]] = {}
-        for opt in active_options:
-            active_by_norm.setdefault(normalize_label(opt.label), []).append(opt)
+    active_by_key = {opt.key: opt for opt in active_options}
+    active_by_norm: dict[str, list[ActiveFieldOption]] = {}
+    for opt in active_options:
+        active_by_norm.setdefault(normalize_label(opt.label), []).append(opt)
 
-        for entry in staged_fields:
-            norm = normalize_label(entry["label"])
-            candidates = [
-                opt for opt in active_by_norm.get(norm, []) if opt.key not in claimed_active_keys
-            ]
-            if candidates:
-                matched = candidates[0]
-                claimed_active_keys.add(matched.key)
-                entry["matched_key"] = matched.key
-                entry["match_kind"] = "same_label"
-                if entry["lock"] is None:
-                    entry["rule"] = matched.rule
+    updated = list(fields)
 
-        # Pass 2: AI semantic matching ONLY when unmatched draft AND unclaimed active fields remain
-        unmatched_entries = [e for e in staged_fields if e["matched_key"] is None]
-        unclaimed_active = [opt for opt in active_options if opt.key not in claimed_active_keys]
-
-        if unmatched_entries and unclaimed_active:
-            match_input = json.dumps(
-                {
-                    "unmatched_draft_fields": [
-                        {"label": e["label"], "kind": e["kind"], "lock": e["lock"]}
-                        for e in unmatched_entries
-                    ],
-                    "unclaimed_active_fields": [
-                        {"key": opt.key, "label": opt.label, "lock": opt.lock}
-                        for opt in unclaimed_active
-                    ],
-                },
-                indent=2,
+    # Pass 1: exact normalized label match (CV fields only)
+    for idx, entry in enumerate(updated):
+        if entry.lock == "manual":
+            continue
+        candidates = [
+            opt
+            for opt in active_by_norm.get(normalize_label(entry.label), [])
+            if opt.key not in claimed_active_keys
+        ]
+        if candidates:
+            matched = candidates[0]
+            claimed_active_keys.add(matched.key)
+            updated[idx] = replace(
+                entry,
+                matched_key=matched.key,
+                match_kind="same_label",
+                rule=matched.rule if entry.lock is None else entry.rule,
             )
-            match_raw = await ai_client.generate_structured(
-                instructions=FIELD_MATCH_INSTRUCTIONS,
-                input_text=match_input,
-                schema=FIELD_MATCH_JSON_SCHEMA,
-            )
-            unmatched_by_norm = {normalize_label(e["label"]): e for e in unmatched_entries}
-            for suggestion in match_raw.get("matches") or []:
-                if not isinstance(suggestion, dict):
-                    continue
-                draft_label = suggestion.get("draft_label")
-                active_key = suggestion.get("matched_active_key")
-                if not isinstance(draft_label, str) or not isinstance(active_key, str):
-                    continue
-                target_entry = unmatched_by_norm.get(normalize_label(draft_label))
-                if target_entry is None or target_entry["matched_key"] is not None:
-                    continue
-                if active_key not in active_by_key or active_key in claimed_active_keys:
-                    continue
-                matched = active_by_key[active_key]
-                claimed_active_keys.add(matched.key)
-                target_entry["matched_key"] = matched.key
-                target_entry["match_kind"] = "suggested"
-                if target_entry["lock"] is None:
-                    target_entry["rule"] = matched.rule
 
-    final_draft_fields = tuple(
-        DraftFieldItem(
-            key=e["key"],
-            label=e["label"],
-            kind=e["kind"],
-            kind_label=e["kind_label"],
-            section=e["section"],
-            anchor=e["anchor"],
-            label_anchor=e["label_anchor"],
-            fill_pattern=e["fill_pattern"],
-            placeholder=e["placeholder"],
-            extra_example_anchors=e["extra_example_anchors"],
-            lock=e["lock"],
-            matched_key=e["matched_key"],
-            match_kind=e["match_kind"],
-            rule=e["rule"],
+    # Pass 2: AI semantic match ONLY when unmatched CV fields AND unclaimed active fields remain
+    unmatched_indices = [
+        idx
+        for idx, entry in enumerate(updated)
+        if entry.lock != "manual" and entry.matched_key is None
+    ]
+    unclaimed_active = [opt for opt in active_options if opt.key not in claimed_active_keys]
+
+    if unmatched_indices and unclaimed_active:
+        match_input = json.dumps(
+            {
+                "unmatched_draft_fields": [
+                    {
+                        "draft_key": updated[idx].key,
+                        "label": updated[idx].label,
+                        "section": updated[idx].section,
+                        "kind": updated[idx].kind,
+                        "lock": updated[idx].lock,
+                    }
+                    for idx in unmatched_indices
+                ],
+                "unclaimed_active_fields": [
+                    {"key": opt.key, "label": opt.label, "lock": opt.lock}
+                    for opt in unclaimed_active
+                ],
+            },
+            indent=2,
         )
-        for e in staged_fields
+        match_raw = await ai_client.generate_structured(
+            instructions=FIELD_MATCH_INSTRUCTIONS,
+            input_text=match_input,
+            schema=FIELD_MATCH_JSON_SCHEMA,
+        )
+        idx_by_key = {updated[idx].key: idx for idx in unmatched_indices}
+        indices_by_norm: dict[str, list[int]] = {}
+        for idx in unmatched_indices:
+            indices_by_norm.setdefault(normalize_label(updated[idx].label), []).append(idx)
+
+        for suggestion in match_raw.get("matches") or []:
+            if not isinstance(suggestion, dict):
+                continue
+            active_key = suggestion.get("matched_active_key")
+            if not isinstance(active_key, str):
+                continue
+            if active_key not in active_by_key or active_key in claimed_active_keys:
+                continue
+
+            target_idx: int | None = None
+            raw_draft_key = suggestion.get("draft_key")
+            if isinstance(raw_draft_key, str) and raw_draft_key in idx_by_key:
+                candidate_idx = idx_by_key[raw_draft_key]
+                if updated[candidate_idx].matched_key is None:
+                    target_idx = candidate_idx
+            else:
+                raw_label = suggestion.get("draft_label")
+                if isinstance(raw_label, str):
+                    for candidate_idx in indices_by_norm.get(normalize_label(raw_label), []):
+                        if updated[candidate_idx].matched_key is None:
+                            target_idx = candidate_idx
+                            break
+
+            if target_idx is None:
+                continue
+
+            matched = active_by_key[active_key]
+            claimed_active_keys.add(matched.key)
+            entry = updated[target_idx]
+            updated[target_idx] = replace(
+                entry,
+                matched_key=matched.key,
+                match_kind="suggested",
+                rule=matched.rule if entry.lock is None else entry.rule,
+            )
+
+    return updated, claimed_active_keys
+
+
+async def parse_and_match_template(
+    *,
+    docx_bytes: bytes,
+    file_name: str,
+    active_schema: dict[str, Any] | None,
+    ai_client: AIClient,
+) -> ParsedTemplateDraft:
+    """Validate .docx, extract XML outline, classify via AI, and run two-pass matching."""
+    outline = await asyncio.to_thread(extract_docx_outline, docx_bytes, file_name)
+    if not outline.items:
+        raise _no_fields_error(file_name)
+
+    parsed_raw = await ai_client.generate_structured(
+        instructions=TEMPLATE_PARSE_INSTRUCTIONS,
+        input_text=outline.render_for_prompt(),
+        schema=TEMPLATE_PARSE_JSON_SCHEMA,
     )
 
+    draft_fields = _parse_draft_fields(parsed_raw.get("fields"))
+    if not any(f.lock != "manual" for f in draft_fields):
+        raise _no_fields_error(file_name)
+
+    raw_date_format = parsed_raw.get("date_format")
+    date_format = (
+        raw_date_format.strip()
+        if isinstance(raw_date_format, str) and raw_date_format.strip()
+        else None
+    )
+
+    active_options = _extract_active_options(active_schema)
+    matched_fields, claimed_active_keys = await _match_fields_against_active(
+        fields=draft_fields,
+        active_options=active_options,
+        ai_client=ai_client,
+    )
     dropped_labels = tuple(
         opt.label for opt in active_options if opt.key not in claimed_active_keys
     )
@@ -558,9 +600,9 @@ async def parse_and_match_template(
     return ParsedTemplateDraft(
         file_name=file_name,
         date_format=date_format,
-        cover_metadata=tuple(cover_metadata),
-        fields=final_draft_fields,
-        instructions=tuple(instructions),
+        cover_metadata=_parse_cover_metadata(parsed_raw.get("cover_metadata")),
+        fields=tuple(matched_fields),
+        instructions=_parse_instructions(parsed_raw.get("instructions")),
         active_fields=tuple(active_options),
         dropped_labels=dropped_labels,
     )
@@ -590,15 +632,17 @@ def finalize_template_schema(
             raise TemplateValidationError(f"Unknown draft field key '{submitted.key}'.")
         seen_draft_keys.add(submitted.key)
 
-        # Enforce contact and manual locks
         if draft_field.lock in ("contact", "manual") and submitted.rule == "remove_line":
             raise TemplateValidationError(
                 f"Field '{draft_field.label}' is locked ({draft_field.lock}) and cannot be "
                 "set to remove_line."
             )
 
-        # Validate matched_key and 1:1 uniqueness
         if submitted.matched_key is not None:
+            if draft_field.lock == "manual":
+                raise TemplateValidationError(
+                    f"Manual slot '{draft_field.label}' cannot be matched to an active CV field."
+                )
             if submitted.matched_key not in active_keys:
                 raise TemplateValidationError(
                     f"Matched key '{submitted.matched_key}' does not exist on the active template."
@@ -611,13 +655,11 @@ def finalize_template_schema(
 
         selected_pairs.append((draft_field, submitted))
 
-    # Require at least 1 active CV field (non-manual)
     if not any(df.lock != "manual" for df, _ in selected_pairs):
         raise TemplateValidationError(
             "A template must retain at least one CV field before it can be confirmed."
         )
 
-    # Validate kept instruction IDs (dismissed instructions are omitted)
     kept_instructions: list[dict[str, Any]] = []
     seen_instruction_ids: set[str] = set()
     for inst_id in confirmation.instruction_ids:
@@ -629,7 +671,6 @@ def finalize_template_schema(
         seen_instruction_ids.add(inst_id)
         kept_instructions.append(inst.to_schema_dict())
 
-    # Assign final permanent keys: matched_key wins 1:1; new fields receive collision-free slugs
     used_final_keys: set[str] = set(claimed_matched_keys)
     final_fields: list[dict[str, Any]] = []
 
@@ -672,85 +713,3 @@ def finalize_template_schema(
         "fields": final_fields,
         "instructions": kept_instructions,
     }
-
-
-class DraftStore:
-    """Ephemeral in-memory template draft store (owner-scoped, 30-minute TTL)."""
-
-    def __init__(
-        self,
-        *,
-        ttl_seconds: float = DEFAULT_DRAFT_TTL_SECONDS,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self._ttl_seconds = ttl_seconds
-        self._clock = clock
-        self._drafts: dict[str, StoredDraft] = {}
-        self._expired_owners: dict[str, uuid.UUID] = {}
-
-    def _prune_expired(self) -> None:
-        now = self._clock()
-        expired_ids = [
-            draft_id for draft_id, draft in self._drafts.items() if draft.expires_at <= now
-        ]
-        for draft_id in expired_ids:
-            draft = self._drafts.pop(draft_id)
-            self._remember_expired(draft_id, draft.uploaded_by)
-
-    def _remember_expired(self, draft_id: str, owner_id: uuid.UUID) -> None:
-        self._expired_owners[draft_id] = owner_id
-        while len(self._expired_owners) > _MAX_EXPIRED_HISTORY:
-            oldest = next(iter(self._expired_owners))
-            self._expired_owners.pop(oldest, None)
-
-    def put(
-        self,
-        *,
-        docx_bytes: bytes,
-        file_name: str,
-        version_number: int,
-        active_version_number: int,
-        uploaded_by: uuid.UUID,
-        parsed: ParsedTemplateDraft,
-    ) -> str:
-        self._prune_expired()
-        draft_id = str(uuid.uuid4())
-        self._drafts[draft_id] = StoredDraft(
-            draft_id=draft_id,
-            docx_bytes=docx_bytes,
-            file_name=file_name,
-            version_number=version_number,
-            active_version_number=active_version_number,
-            uploaded_by=uploaded_by,
-            parsed=parsed,
-            expires_at=self._clock() + self._ttl_seconds,
-        )
-        return draft_id
-
-    def get(self, draft_id: str, *, owner_id: uuid.UUID) -> StoredDraft:
-        self._prune_expired()
-        draft = self._drafts.get(draft_id)
-        if draft is not None:
-            if draft.uploaded_by != owner_id:
-                raise DraftForbiddenError("Only the Manager who uploaded this draft can access it.")
-            return draft
-
-        expired_owner = self._expired_owners.get(draft_id)
-        if expired_owner is not None:
-            if expired_owner != owner_id:
-                raise DraftForbiddenError("Only the Manager who uploaded this draft can access it.")
-            raise DraftExpiredError("This template draft expired. Please upload the .docx again.")
-
-        raise DraftNotFoundError("Template draft not found.")
-
-    def evict(self, draft_id: str) -> None:
-        self._drafts.pop(draft_id, None)
-        self._expired_owners.pop(draft_id, None)
-
-    def delete(self, draft_id: str, *, owner_id: uuid.UUID) -> None:
-        self.get(draft_id, owner_id=owner_id)
-        self.evict(draft_id)
-
-    def clear(self) -> None:
-        self._drafts.clear()
-        self._expired_owners.clear()

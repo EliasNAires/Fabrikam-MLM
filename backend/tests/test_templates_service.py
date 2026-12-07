@@ -204,18 +204,31 @@ async def test_pass_2_semantic_match_runs_only_for_unmatched_and_prevents_collis
         "fields": [
             {"key": "contact_email", "label": "Email", "missing_policy": "leave_blank"},
             {"key": "marital_status", "label": "Marital status", "missing_policy": "remove_line"},
-            {"key": "comments", "label": "Comments", "missing_policy": "keep_placeholder"},
+            {
+                "key": "comments",
+                "label": "Comments",
+                "lock": "manual",
+                "missing_policy": "keep_placeholder",
+            },
         ]
     }
     # AI erroneously suggests the same active key ("marital_status") for two draft fields;
     # 1:1 enforcement must grant it only once and treat the second as new.
+    # Manual slots are excluded from matching and active_fields.
     ai = RecordingAIClient(
         parse_result=_parsed_payload_with_fields(),
         match_result={
             "matches": [
-                {"draft_label": "Family status", "matched_active_key": "marital_status"},
-                {"draft_label": "Notice period", "matched_active_key": "marital_status"},
-                {"draft_label": "Consultant comments", "matched_active_key": "comments"},
+                {
+                    "draft_key": "family_status",
+                    "draft_label": "Family status",
+                    "matched_active_key": "marital_status",
+                },
+                {
+                    "draft_key": "notice_period",
+                    "draft_label": "Notice period",
+                    "matched_active_key": "marital_status",
+                },
             ]
         },
     )
@@ -227,10 +240,11 @@ async def test_pass_2_semantic_match_runs_only_for_unmatched_and_prevents_collis
         ai_client=ai,
     )
 
-    assert len(ai.calls) == 2  # Pass 1 matched Email; Pass 2 ran for the remaining fields
+    assert len(ai.calls) == 2  # Pass 1 matched Email; Pass 2 ran for the remaining CV fields
     pass2_input = ai.calls[1]["input_text"]
     assert "contact_email" not in pass2_input  # already claimed in Pass 1
     assert "marital_status" in pass2_input
+    assert "comments" not in pass2_input  # manual slots excluded from matching
 
     by_label = {f.label: f for f in draft.fields}
     assert by_label["Email:"].match_kind == "same_label"
@@ -240,8 +254,80 @@ async def test_pass_2_semantic_match_runs_only_for_unmatched_and_prevents_collis
     assert by_label["Family status"].label == "Family status"
     assert by_label["Notice period"].match_kind == "new"
     assert by_label["Notice period"].matched_key is None
-    assert by_label["Consultant comments"].matched_key == "comments"
-    assert by_label["Consultant comments"].match_kind == "suggested"
+    assert by_label["Consultant comments"].matched_key is None
+    assert by_label["Consultant comments"].match_kind == "new"
+    assert [opt.key for opt in draft.active_fields] == ["contact_email", "marital_status"]
+
+
+async def test_pass_2_matches_duplicate_label_fields_by_draft_key() -> None:
+    active_schema = {
+        "fields": [
+            {"key": "edu_dates", "label": "Education period", "missing_policy": "leave_blank"},
+            {"key": "career_dates", "label": "Employment dates", "missing_policy": "remove_line"},
+        ]
+    }
+    parse_payload = {
+        "date_format": None,
+        "cover_metadata": [],
+        "fields": [
+            {
+                "label": "Dates",
+                "kind": "single",
+                "kind_label": "Single value",
+                "section": "Education",
+                "anchor": "p1",
+                "label_anchor": None,
+                "fill_pattern": "label_value",
+                "placeholder": None,
+                "extra_example_anchors": [],
+                "lock": None,
+                "default_rule": "leave_blank",
+            },
+            {
+                "label": "Dates",
+                "kind": "single",
+                "kind_label": "Single value",
+                "section": "Career",
+                "anchor": "p2",
+                "label_anchor": None,
+                "fill_pattern": "label_value",
+                "placeholder": None,
+                "extra_example_anchors": [],
+                "lock": None,
+                "default_rule": "leave_blank",
+            },
+        ],
+        "instructions": [],
+    }
+    ai = RecordingAIClient(
+        parse_result=parse_payload,
+        match_result={
+            "matches": [
+                {
+                    "draft_key": "dates",
+                    "draft_label": "Dates",
+                    "matched_active_key": "edu_dates",
+                },
+                {
+                    "draft_key": "dates_2",
+                    "draft_label": "Dates",
+                    "matched_active_key": "career_dates",
+                },
+            ]
+        },
+    )
+
+    draft = await parse_and_match_template(
+        docx_bytes=_sample_docx(),
+        file_name="dup_labels.docx",
+        active_schema=active_schema,
+        ai_client=ai,
+    )
+
+    by_key = {f.key: f for f in draft.fields}
+    assert by_key["dates"].matched_key == "edu_dates"
+    assert by_key["dates_2"].matched_key == "career_dates"
+    assert by_key["dates_2"].rule == "remove_line"
 
 
 async def test_raises_no_fields_when_parser_finds_no_cv_fields() -> None:

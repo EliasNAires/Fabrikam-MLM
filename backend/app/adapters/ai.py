@@ -1,8 +1,10 @@
+import asyncio
 import json
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
-from openai import AsyncOpenAI
+from openai import APIConnectionError, APIStatusError, AsyncOpenAI, RateLimitError
 
 from app.config import Settings
 
@@ -318,7 +320,13 @@ def _mock_match_fields(input_text: str) -> dict[str, Any]:
             if matched_key is not None:
                 break
 
-        matches.append({"draft_label": draft_label, "matched_active_key": matched_key})
+        matches.append(
+            {
+                "draft_key": str(draft_item.get("draft_key") or ""),
+                "draft_label": draft_label,
+                "matched_active_key": matched_key,
+            }
+        )
 
     return {"matches": matches}
 
@@ -341,12 +349,35 @@ class MockAIClient:
         return {"mock": True}
 
 
+def _retry_delay_seconds(exc: Exception, attempt: int) -> float:
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        raw_retry = headers.get("retry-after")
+        if raw_retry is not None:
+            try:
+                parsed = float(raw_retry)
+                if parsed >= 0:
+                    return parsed
+            except ValueError:
+                pass
+    return float(2**attempt)
+
+
 class AzureOpenAIClient:
     """Server-side Azure OpenAI /responses client (always sends store=False)."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        max_attempts: int = 3,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
         self._deployment = settings.azure_openai_deployment
         self._tpm_limit = settings.openai_tpm_limit
+        self._max_attempts = max_attempts
+        self._sleep = sleep
         self._client = AsyncOpenAI(
             base_url=settings.azure_openai_endpoint,
             api_key=settings.azure_openai_api_key,
@@ -361,22 +392,37 @@ class AzureOpenAIClient:
         schema: dict[str, Any],
     ) -> dict[str, Any]:
         schema_name = str(schema.get("title") or "StructuredOutput")
-        response = await self._client.responses.create(
-            model=self._deployment,
-            instructions=instructions,
-            input=input_text,
-            store=False,
-            text={
-                "format": {
-                    "type": "json_schema",
-                    "name": schema_name,
-                    "schema": schema,
-                    "strict": True,
-                }
-            },
-        )
-        raw_text = response.output_text
-        return json.loads(raw_text)
+        for attempt in range(self._max_attempts):
+            try:
+                response = await self._client.responses.create(
+                    model=self._deployment,
+                    instructions=instructions,
+                    input=input_text,
+                    store=False,
+                    text={
+                        "format": {
+                            "type": "json_schema",
+                            "name": schema_name,
+                            "schema": schema,
+                            "strict": True,
+                        }
+                    },
+                )
+                return json.loads(response.output_text)
+            except RateLimitError as exc:
+                if attempt + 1 >= self._max_attempts:
+                    raise
+                await self._sleep(_retry_delay_seconds(exc, attempt))
+            except APIConnectionError as exc:
+                if attempt + 1 >= self._max_attempts:
+                    raise
+                await self._sleep(_retry_delay_seconds(exc, attempt))
+            except APIStatusError as exc:
+                if exc.status_code < 500 or attempt + 1 >= self._max_attempts:
+                    raise
+                await self._sleep(_retry_delay_seconds(exc, attempt))
+
+        raise RuntimeError("Azure OpenAI structured request exhausted retries.")
 
 
 def create_ai_client(settings: Settings) -> AIClient:

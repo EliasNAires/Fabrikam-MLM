@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Info, Loader2, RotateCcw, TriangleAlert, X } from "lucide-react";
-import { useState } from "react";
+import { type Dispatch, type SetStateAction, useState } from "react";
 import { PageHeader, SegmentedControl } from "@/components/kit";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -45,7 +45,7 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
   const toCheck = keptCvFields.filter((f) => f.matchKind === "suggested" && !checked.has(f.key)).length;
   const count = (kind: DraftField["matchKind"]) => keptCvFields.filter((f) => f.matchKind === kind).length;
 
-  const matchedKeys = new Set(keptFields.map((f) => f.matchedKey).filter(Boolean));
+  const matchedKeys = new Set(keptCvFields.map((f) => f.matchedKey).filter(Boolean));
   const droppedLabels = draft.activeFields.filter((f) => !matchedKeys.has(f.key)).map((f) => f.label);
 
   const zeroFieldsRemaining = keptCvFields.length === 0;
@@ -53,21 +53,19 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
   const update = (key: string, change: Partial<DraftField>) =>
     setFields((current) => current.map((f) => (f.key === key ? { ...f, ...change } : f)));
 
-  const toggleDismissField = (key: string) =>
-    setDismissedFields((current) => {
+  const toggleInSet = (
+    setter: Dispatch<SetStateAction<Set<string>>>,
+    value: string,
+  ) =>
+    setter((current) => {
       const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (next.has(value)) next.delete(value);
+      else next.add(value);
       return next;
     });
 
-  const toggleDismissInstruction = (id: string) =>
-    setDismissedInstructions((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const toggleDismissField = (key: string) => toggleInSet(setDismissedFields, key);
+  const toggleDismissInstruction = (id: string) => toggleInSet(setDismissedInstructions, id);
 
   return (
     <div className="space-y-5 pb-24">
@@ -141,7 +139,7 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
             {cvFields.map((field) => {
               const dismissed = dismissedFields.has(field.key);
               const claimedByOthers = new Set(
-                keptFields
+                keptCvFields
                   .filter((f) => f.key !== field.key && f.matchedKey)
                   .map((f) => f.matchedKey!),
               );

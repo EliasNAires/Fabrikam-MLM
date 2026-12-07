@@ -68,6 +68,28 @@ def _paragraph_style(paragraph: Paragraph) -> str | None:
     return paragraph.style.name
 
 
+def _collect_section_part(
+    items: list[OutlineItem],
+    paragraphs: list[Paragraph],
+    *,
+    prefix: str,
+    kind: Literal["header_paragraph", "footer_paragraph"],
+) -> None:
+    for p_idx, paragraph in enumerate(paragraphs):
+        text = paragraph.text
+        if text.strip():
+            items.append(
+                OutlineItem(
+                    index=f"{prefix}_p{p_idx}",
+                    kind=kind,
+                    text=text,
+                    style=_paragraph_style(paragraph),
+                    has_tab="\t" in text,
+                    is_bold=_paragraph_is_bold(paragraph),
+                )
+            )
+
+
 def extract_docx_outline(docx_bytes: bytes, file_name: str) -> DocxOutline:
     """Validate a .docx file and walk its XML structure into a numbered outline."""
     if not file_name.lower().endswith(".docx"):
@@ -99,34 +121,19 @@ def extract_docx_outline(docx_bytes: bytes, file_name: str) -> DocxOutline:
 
     for section_idx, section in enumerate(document.sections):
         if section_idx == 0 or not section.header.is_linked_to_previous:
-            for p_idx, paragraph in enumerate(section.header.paragraphs):
-                text = paragraph.text
-                if text.strip():
-                    items.append(
-                        OutlineItem(
-                            index=f"h{section_idx}_p{p_idx}",
-                            kind="header_paragraph",
-                            text=text,
-                            style=_paragraph_style(paragraph),
-                            has_tab="\t" in text,
-                            is_bold=_paragraph_is_bold(paragraph),
-                        )
-                    )
-
+            _collect_section_part(
+                items,
+                list(section.header.paragraphs),
+                prefix=f"h{section_idx}",
+                kind="header_paragraph",
+            )
         if section_idx == 0 or not section.footer.is_linked_to_previous:
-            for p_idx, paragraph in enumerate(section.footer.paragraphs):
-                text = paragraph.text
-                if text.strip():
-                    items.append(
-                        OutlineItem(
-                            index=f"f{section_idx}_p{p_idx}",
-                            kind="footer_paragraph",
-                            text=text,
-                            style=_paragraph_style(paragraph),
-                            has_tab="\t" in text,
-                            is_bold=_paragraph_is_bold(paragraph),
-                        )
-                    )
+            _collect_section_part(
+                items,
+                list(section.footer.paragraphs),
+                prefix=f"f{section_idx}",
+                kind="footer_paragraph",
+            )
 
     paragraph_idx = 0
     table_idx = 0

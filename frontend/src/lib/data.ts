@@ -181,11 +181,15 @@ function extractErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-function assertOk(response: Response, error: unknown, fallback: string): void {
+function assertAuthenticated(response: Response): void {
   if (response.status === 401) {
     cachedUser = null;
     throw new SessionExpiredError();
   }
+}
+
+function assertOk(response: Response, error: unknown, fallback: string): void {
+  assertAuthenticated(response);
   if (!response.ok) {
     throw new Error(extractErrorMessage(error, fallback));
   }
@@ -439,10 +443,7 @@ export async function uploadTemplate(file: File): Promise<TemplateDraft> {
     body: form as unknown as { file: string },
     bodySerializer: () => form,
   });
-  if (response.status === 401) {
-    cachedUser = null;
-    throw new SessionExpiredError();
-  }
+  assertAuthenticated(response);
   if (!response.ok) {
     const parseError = extractTemplateParseError(error);
     if (parseError) throw parseError;
@@ -455,10 +456,7 @@ export async function cancelTemplateDraft(draftId: string): Promise<void> {
   const { response, error } = await api.DELETE("/api/templates/drafts/{draft_id}", {
     params: { path: { draft_id: draftId } },
   });
-  if (response.status === 401) {
-    cachedUser = null;
-    throw new SessionExpiredError();
-  }
+  assertAuthenticated(response);
   if (response.status === 404 || response.status === 410) {
     return;
   }
@@ -479,10 +477,7 @@ export async function confirmTemplateDraft(draft: TemplateDraft): Promise<Templa
       instruction_ids: draft.instructions.map((inst) => inst.id),
     },
   });
-  if (response.status === 401) {
-    cachedUser = null;
-    throw new SessionExpiredError();
-  }
+  assertAuthenticated(response);
   if (response.status === 404 || response.status === 410) {
     throw new DraftExpiredError(
       extractErrorMessage(error, "This template draft expired. Please upload the .docx again."),

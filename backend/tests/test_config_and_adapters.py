@@ -1,4 +1,9 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
 import pytest
+from openai import RateLimitError
 from pydantic import ValidationError
 
 from app.adapters.ai import AzureOpenAIClient, MockAIClient, create_ai_client
@@ -91,3 +96,33 @@ def test_blob_factory_raises_when_neither_connection_string_nor_url_set() -> Non
     )  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="AZURE_STORAGE"):
         create_blob_service_client(settings)
+
+
+async def test_azure_openai_client_sends_store_false_and_retries_429_with_retry_after() -> None:
+    settings = Settings(_env_file=None, **_base_env(MOCK_AI="false"))  # type: ignore[arg-type]
+    slept: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    client = AzureOpenAIClient(settings, max_attempts=3, sleep=_fake_sleep)
+
+    req = httpx.Request("POST", "https://example.openai.azure.com/openai/v1/responses")
+    rate_limit_resp = httpx.Response(429, headers={"retry-after": "2.5"}, request=req)
+    rate_limit_err = RateLimitError("rate limited", response=rate_limit_resp, body=None)
+
+    create_mock = AsyncMock(
+        side_effect=[rate_limit_err, SimpleNamespace(output_text='{"ok": true}')]
+    )
+    client._client.responses.create = create_mock  # type: ignore[method-assign]
+
+    result = await client.generate_structured(
+        instructions="Parse",
+        input_text="outline",
+        schema={"title": "TestSchema", "type": "object"},
+    )
+
+    assert result == {"ok": True}
+    assert slept == [2.5]
+    assert create_mock.await_count == 2
+    assert create_mock.await_args_list[0].kwargs["store"] is False
