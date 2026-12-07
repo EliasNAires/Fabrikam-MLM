@@ -13,19 +13,18 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { reportDownloadUrl } from "@/lib/data";
 import { plural } from "@/lib/format";
 import { differsFromActiveTemplate, isReportBusy, reportStatusView } from "@/lib/status";
 import type { CandidateRow, Role } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface CandidatesTableProps {
-  positionId: string;
   candidates: CandidateRow[];
   activeTemplateVersion: number;
   newCandidateIds: string[];
   role: Role;
   onOpen: (candidate: CandidateRow) => void;
+  onDownload: (candidate: CandidateRow) => void;
   onRegenerate: (candidate: CandidateRow) => void;
   onDelete: (candidate: CandidateRow) => void;
 }
@@ -121,9 +120,13 @@ function CandidateNotes({ candidate, isNew }: { candidate: CandidateRow; isNew: 
               Possible duplicate
             </Badge>
           </TooltipTrigger>
-          <TooltipContent>
-            Same name as the {candidate.duplicateOf.length === 1 ? "report" : "reports"} prepared by{" "}
-            {candidate.duplicateOf.join(", ")}
+          <TooltipContent className="max-w-xs">
+            <p className="font-medium">Possible duplicate of:</p>
+            <ul className="mt-1 list-disc pl-4">
+              {candidate.duplicateOf.map((match, idx) => (
+                <li key={`${idx}-${match}`}>{match}</li>
+              ))}
+            </ul>
           </TooltipContent>
         </Tooltip>
       )}
@@ -133,11 +136,11 @@ function CandidateNotes({ candidate, isNew }: { candidate: CandidateRow; isNew: 
 }
 
 export function CandidateActions({
-  positionId,
   candidate,
   activeTemplateVersion,
   role,
   onOpen,
+  onDownload,
   onRegenerate,
   onDelete,
 }: Omit<CandidatesTableProps, "candidates" | "newCandidateIds"> & { candidate: CandidateRow }) {
@@ -151,11 +154,14 @@ export function CandidateActions({
           {candidate.status === "failed" ? "Retry" : "Regenerate"}
         </Button>
       )}
-      <Button variant="outline" size="sm" asChild>
-        <a href={reportDownloadUrl(positionId, candidate.id)} download aria-label={`Download ${candidate.fullName}'s report (.docx)`}>
-          <Download strokeWidth={1.8} />
-          .docx
-        </a>
+      <Button
+        variant="outline"
+        size="sm"
+        aria-label={`Download ${candidate.fullName}'s report (.docx)`}
+        onClick={() => onDownload(candidate)}
+      >
+        <Download strokeWidth={1.8} />
+        .docx
       </Button>
       <DropdownMenu>
         <Tooltip>

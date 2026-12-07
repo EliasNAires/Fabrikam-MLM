@@ -5,8 +5,19 @@ from io import BytesIO
 from pathlib import PurePosixPath
 from urllib.parse import quote
 
-_UNSAFE_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+_UNSAFE_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]+')
 _WHITESPACE_RE = re.compile(r"\s+")
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+_MAX_STEM_BYTES = 100
 _ASCII_FALLBACK_TRANSLATIONS = str.maketrans(
     {
         "Ł": "L",
@@ -24,14 +35,29 @@ _ASCII_FALLBACK_TRANSLATIONS = str.maketrans(
 )
 
 
+def _trim_utf8_bytes(value: str, max_bytes: int) -> str:
+    if len(value.encode("utf-8")) <= max_bytes:
+        return value
+    chars: list[str] = []
+    used = 0
+    for ch in value:
+        size = len(ch.encode("utf-8"))
+        if used + size > max_bytes:
+            break
+        chars.append(ch)
+        used += size
+    return "".join(chars).rstrip("._")
+
+
 def sanitize_filename_stem(name: str, fallback: str = "Candidate") -> str:
     """Produce a cross-platform safe filename stem from a candidate or position name."""
     normalized = unicodedata.normalize("NFKC", name or "").strip()
     cleaned = _UNSAFE_CHARS_RE.sub(" ", normalized)
     cleaned = cleaned.replace("..", " ")
     cleaned = _WHITESPACE_RE.sub("_", cleaned).strip("._")
-    if len(cleaned) > 100:
-        cleaned = cleaned[:100].rstrip("._")
+    cleaned = _trim_utf8_bytes(cleaned, _MAX_STEM_BYTES)
+    if cleaned.lower() in _WINDOWS_RESERVED_STEMS:
+        cleaned = f"{cleaned}_"
     return cleaned or fallback
 
 

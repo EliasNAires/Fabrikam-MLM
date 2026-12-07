@@ -243,11 +243,15 @@ async def test_get_position_returns_detail_with_duplicates_and_active_template_v
 
     by_id = {c["id"]: c for c in payload["candidates"]}
     assert by_id[str(c1.id)]["headline"] == "Deputy GC · Corran Power"
-    assert by_id[str(c1.id)]["report_file_name"] == "Whitlock_James.docx"
+    assert by_id[str(c1.id)]["report_file_name"] == "James_Whitlock.docx"
     assert by_id[str(c1.id)]["blank_fields"] == ["Phone"]
-    assert by_id[str(c1.id)]["duplicate_of"] == [daniel.email]
+    assert by_id[str(c1.id)]["duplicate_of"] == [
+        f"james   whitlock (prepared by {daniel.email})"
+    ]
     assert by_id[str(c2.id)]["headline"] is None
-    assert by_id[str(c2.id)]["duplicate_of"] == [clara.email]
+    assert by_id[str(c2.id)]["duplicate_of"] == [
+        f"James Whitlock (Deputy GC · Corran Power · prepared by {clara.email})"
+    ]
 
     # Candidate with the same name in a separate position is not flagged as a duplicate
     other_detail = await api_client.get(f"/api/positions/{other_position.id}")

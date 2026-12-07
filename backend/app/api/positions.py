@@ -1,7 +1,7 @@
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -15,8 +15,10 @@ from app.adapters.db import get_db_session
 from app.api.deps import get_current_user, require_manager
 from app.config import Settings, get_settings
 from app.models import Candidate, Position, Report, Template, User
+from app.services.zip_export import safe_docx_filename
 
 router = APIRouter(prefix="/api/positions", tags=["positions"])
+logger = logging.getLogger(__name__)
 
 BlobPrefixDeleter = Callable[[str], Awaitable[None]]
 
@@ -118,9 +120,22 @@ def _to_summary(position: Position) -> PositionSummaryResponse:
     )
 
 
+def _format_duplicate_match(candidate: Candidate, headline: str | None) -> str:
+    assert candidate.report is not None
+    preparer = candidate.report.generator.email
+    if headline:
+        return f"{candidate.full_name} ({headline} · prepared by {preparer})"
+    return f"{candidate.full_name} (prepared by {preparer})"
+
+
 def _to_candidate_rows(candidates: list[Candidate]) -> list[CandidateRowResponse]:
     with_reports = [c for c in candidates if c.report is not None]
     normalized_names = {c.id: " ".join(c.full_name.split()).lower() for c in with_reports}
+    headlines = {
+        c.id: _project_headline(c.report.extracted_data)
+        for c in with_reports
+        if c.report is not None
+    }
 
     rows: list[CandidateRowResponse] = []
     for candidate in with_reports:
@@ -128,7 +143,7 @@ def _to_candidate_rows(candidates: list[Candidate]) -> list[CandidateRowResponse
         assert report is not None
         my_name = normalized_names[candidate.id]
         duplicate_of = [
-            other.report.generator.email
+            _format_duplicate_match(other, headlines.get(other.id))
             for other in with_reports
             if other.id != candidate.id
             and other.report is not None
@@ -138,12 +153,12 @@ def _to_candidate_rows(candidates: list[Candidate]) -> list[CandidateRowResponse
             CandidateRowResponse(
                 id=candidate.id,
                 full_name=candidate.full_name,
-                headline=_project_headline(report.extracted_data),
+                headline=headlines.get(candidate.id),
                 status=report.status,  # type: ignore[arg-type]
                 template_version=report.template.version_number,
                 prepared_by_email=report.generator.email,
                 generated_at=report.generated_at,
-                report_file_name=PurePosixPath(report.docx_file_path).name,
+                report_file_name=safe_docx_filename(candidate.full_name),
                 blank_fields=list(report.blank_fields),
                 duplicate_of=duplicate_of,
             )
@@ -265,5 +280,12 @@ async def delete_position(
 
     await db.delete(position)
     await db.commit()
-    await delete_prefix(f"positions/{position_id}/")
+    try:
+        await delete_prefix(f"positions/{position_id}/")
+    except Exception as exc:
+        logger.error(
+            "position_blob_prefix_cleanup_failed position_id=%s error_type=%s",
+            position_id,
+            type(exc).__name__,
+        )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

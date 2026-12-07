@@ -486,3 +486,48 @@ async def test_repeated_cv_field_produces_single_review_row_and_persists_all_tar
         },
     ]
     assert len(saved_fields[1]["targets"]) == 1
+
+
+async def test_confirm_template_keeps_committed_blob_if_post_commit_refresh_fails(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    seeded_users: dict[str, User],
+    fake_blobs: tuple[dict[str, bytes], list[str]],
+    draft_store: DraftStore,
+) -> None:
+    uploaded, deleted = fake_blobs
+    await _login(api_client, MANAGER_EMAIL)
+
+    docx_bytes = _make_template_docx(fields=[("Email", "a@b.com")])
+    up = await api_client.post(
+        "/api/templates/upload",
+        files={"file": ("v1.docx", docx_bytes, DOCX_MIME)},
+    )
+    assert up.status_code == 200
+    draft = up.json()
+
+    orig_refresh = db_session.refresh
+
+    async def _boom_refresh(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("Post-commit refresh error")
+
+    db_session.refresh = _boom_refresh  # type: ignore[method-assign]
+    try:
+        with pytest.raises(RuntimeError, match="Post-commit refresh error"):
+            await api_client.post(
+                f"/api/templates/drafts/{draft['draft_id']}/confirm",
+                json={
+                    "fields": [
+                        {"key": f["key"], "matched_key": None, "rule": f["rule"]}
+                        for f in draft["fields"]
+                    ],
+                    "instruction_ids": [],
+                },
+            )
+    finally:
+        db_session.refresh = orig_refresh  # type: ignore[method-assign]
+
+    # DB committed cleanly, so the uploaded template blob must NOT have been deleted
+    assert len(uploaded) == 1
+    assert deleted == []
+

@@ -12,8 +12,17 @@ from app.services.zip_export import (
 def test_sanitize_filename_stem_strips_unsafe_characters_and_traversal() -> None:
     assert sanitize_filename_stem("Henrik Dahl") == "Henrik_Dahl"
     assert sanitize_filename_stem("  ../../Henrik:Dahl*  ") == "Henrik_Dahl"
+    assert sanitize_filename_stem("Henrik\x7fDahl") == "Henrik_Dahl"
     assert sanitize_filename_stem("///...") == "Candidate"
     assert sanitize_filename_stem("", fallback="Position") == "Position"
+    # Reserved Windows device basenames are escaped case-insensitively
+    assert sanitize_filename_stem("CON") == "CON_"
+    assert sanitize_filename_stem("nul") == "nul_"
+    assert sanitize_filename_stem("COM1") == "COM1_"
+    # Multibyte UTF-8 stems stay within 100 bytes so filenames remain <= 255 bytes on all OSes
+    cjk_stem = sanitize_filename_stem("山田" * 60)
+    assert len(cjk_stem.encode("utf-8")) <= 100
+    assert cjk_stem.startswith("山田")
 
 
 def test_safe_docx_filename_and_case_insensitive_zip_deduplication() -> None:

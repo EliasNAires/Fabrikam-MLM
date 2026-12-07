@@ -16,7 +16,6 @@ from app.services.docx_renderer import render_candidate_report
 from app.services.events import PositionEventHub
 from app.services.pdf_ingestion import PdfIngestionError, extract_pdf_payload
 from app.services.token_bucket import SlidingWindowTokenBucket
-from app.services.zip_export import safe_docx_filename
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +24,12 @@ DOCX_CONTENT_TYPE = (
 )
 PDF_CONTENT_TYPE = "application/pdf"
 BUSY_REPORT_STATUSES = frozenset({"queued", "validating", "extracting", "generating"})
+MAX_FULL_NAME_LENGTH = 255
+
+
+def _normalize_full_name(raw: Any) -> str:
+    name = str(raw or "").strip()[:MAX_FULL_NAME_LENGTH].strip()
+    return name or "Unknown Candidate"
 
 
 @dataclass(frozen=True)
@@ -32,6 +37,7 @@ class BlobOps:
     upload: Callable[[str, bytes, str | None], Awaitable[None]]
     download: Callable[[str], Awaitable[bytes]]
     delete: Callable[[str], Awaitable[None]]
+    delete_prefix: Callable[[str], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -279,13 +285,12 @@ class CvPipeline:
                 prepared_by_email=job.uploader_email,
                 generated_at=now,
             )
-            full_name = str(extracted.get("full_name") or "").strip() or "Unknown Candidate"
+            full_name = _normalize_full_name(extracted.get("full_name"))
             candidate_id = uuid.uuid4()
-            docx_file_name = safe_docx_filename(full_name)
             cv_blob_path = f"positions/{job.position_id}/cvs/{candidate_id}/{uuid.uuid4().hex}.pdf"
+            # Omit candidate names from storage paths so PII never enters Blob logs/exceptions.
             docx_blob_path = (
-                f"positions/{job.position_id}/reports/{candidate_id}/"
-                f"{uuid.uuid4().hex}/{docx_file_name}"
+                f"positions/{job.position_id}/reports/{candidate_id}/{uuid.uuid4().hex}/report.docx"
             )
 
             # Commit-on-success write ordering: upload blobs BEFORE DB commit, cleanup on failure.
@@ -315,6 +320,7 @@ class CvPipeline:
                 db.add(candidate)
                 db.add(report)
                 await db.commit()
+            uploaded_paths.clear()
 
             logger.info(
                 "cv_stage_done position_id=%s job_id=%s stage=generating "
@@ -386,12 +392,20 @@ class CvPipeline:
         started_at = time.monotonic()
         is_replace = replacement_pdf is not None
         uploaded_paths: list[str] = []
+        committed = False
 
         async def emit_waiting() -> None:
             await self._set_report_status(
                 position_id=position_id,
                 candidate_id=candidate_id,
                 new_status="queued",
+            )
+
+        async def emit_validating() -> None:
+            await self._set_report_status(
+                position_id=position_id,
+                candidate_id=candidate_id,
+                new_status="validating",
             )
 
         async def emit_extracting() -> None:
@@ -426,6 +440,30 @@ class CvPipeline:
                 job_id=job_id,
             )
 
+            if is_replace:
+                await emit_validating()
+                classification = await classify_cv(
+                    payload,
+                    ai_client=self._ai_client,
+                    token_bucket=self._token_bucket,
+                    on_wait=emit_waiting,
+                    on_resume=emit_validating,
+                )
+                if not classification.is_cv or not classification.is_english:
+                    reason = "not_cv" if not classification.is_cv else "not_english"
+                    logger.warning(
+                        "cv_replace_flagged position_id=%s job_id=%s reason=%s",
+                        position_id,
+                        job_id,
+                        reason,
+                    )
+                    await self._set_report_status(
+                        position_id=position_id,
+                        candidate_id=candidate_id,
+                        new_status="failed",
+                    )
+                    return
+
             await emit_extracting()
             position, template, template_bytes = await self._load_position_and_template(
                 position_id=position_id,
@@ -456,8 +494,7 @@ class CvPipeline:
                 prepared_by_email=requested_by_email,
                 generated_at=now,
             )
-            full_name = str(extracted.get("full_name") or "").strip() or "Unknown Candidate"
-            docx_file_name = safe_docx_filename(full_name)
+            full_name = _normalize_full_name(extracted.get("full_name"))
 
             new_cv_path: str | None = None
             if is_replace:
@@ -468,8 +505,7 @@ class CvPipeline:
                 uploaded_paths.append(new_cv_path)
 
             new_docx_path = (
-                f"positions/{position_id}/reports/{candidate_id}/"
-                f"{uuid.uuid4().hex}/{docx_file_name}"
+                f"positions/{position_id}/reports/{candidate_id}/{uuid.uuid4().hex}/report.docx"
             )
             await self._blob_ops.upload(new_docx_path, rendered.docx_bytes, DOCX_CONTENT_TYPE)
             uploaded_paths.append(new_docx_path)
@@ -495,8 +531,19 @@ class CvPipeline:
                 candidate.report.generated_at = now
                 candidate.report.status = "ready"
                 await db.commit()
-                # Keep identity-map relationships fresh when sessions are shared in tests.
-                await db.refresh(candidate.report, ["template", "generator"])
+                committed = True
+                uploaded_paths.clear()
+                # Keep identity-map relationships fresh when sessions are shared in tests;
+                # failures here must never roll back or delete already-committed blobs.
+                try:
+                    await db.refresh(candidate.report, ["template", "generator"])
+                except Exception as exc:
+                    logger.warning(
+                        "post_commit_refresh_failed position_id=%s job_id=%s error_type=%s",
+                        position_id,
+                        job_id,
+                        type(exc).__name__,
+                    )
 
             stale_paths = [old_docx_path] if old_docx_path != new_docx_path else []
             if is_replace and old_cv_path != new_cv_path:
@@ -518,9 +565,12 @@ class CvPipeline:
                 status="ready",
             )
         except Exception as exc:
-            await self._cleanup_blobs(
-                uploaded_paths, job_id=job_id, event_name="failed_rebuild_blob_cleanup_failed"
-            )
+            if not committed:
+                await self._cleanup_blobs(
+                    uploaded_paths,
+                    job_id=job_id,
+                    event_name="failed_rebuild_blob_cleanup_failed",
+                )
             logger.error(
                 "cv_rebuild_failed position_id=%s job_id=%s replace_cv=%s "
                 "duration_ms=%d error_type=%s",
@@ -530,8 +580,9 @@ class CvPipeline:
                 int((time.monotonic() - started_at) * 1000),
                 type(exc).__name__,
             )
-            await self._set_report_status(
-                position_id=position_id,
-                candidate_id=candidate_id,
-                new_status="failed",
-            )
+            if not committed:
+                await self._set_report_status(
+                    position_id=position_id,
+                    candidate_id=candidate_id,
+                    new_status="failed",
+                )

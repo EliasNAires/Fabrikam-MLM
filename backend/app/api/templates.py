@@ -339,7 +339,6 @@ async def confirm_template_draft(
         )
         db.add(new_template)
         await db.commit()
-        await db.refresh(new_template)
     except Exception:
         await db.rollback()
         try:
@@ -348,6 +347,7 @@ async def confirm_template_draft(
             pass
         raise
 
+    await db.refresh(new_template)
     draft_store.evict(draft_id)
     return _to_version_response(
         new_template,

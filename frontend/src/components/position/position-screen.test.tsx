@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   replaceCv: vi.fn(),
   deletePosition: vi.fn(),
   deleteCandidate: vi.fn(),
+  downloadCandidateReport: vi.fn(),
+  downloadPositionReportsZip: vi.fn(),
   subscribeToPosition: vi.fn(),
 }));
 
@@ -62,6 +64,8 @@ vi.mock("@/lib/data", async () => {
     replaceCv: (...args: unknown[]) => mocks.replaceCv(...args),
     deletePosition: (...args: unknown[]) => mocks.deletePosition(...args),
     deleteCandidate: (...args: unknown[]) => mocks.deleteCandidate(...args),
+    downloadCandidateReport: (...args: unknown[]) => mocks.downloadCandidateReport(...args),
+    downloadPositionReportsZip: (...args: unknown[]) => mocks.downloadPositionReportsZip(...args),
     subscribeToPosition: (...args: unknown[]) => mocks.subscribeToPosition(...args),
   };
 });
@@ -306,7 +310,7 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
 
     const cand = baseCandidate({
       blankFields: ["Mobile", "Nationality"],
-      duplicateOf: ["daniel.okafor@fabrikam.example"],
+      duplicateOf: ["Henrik Dahl (VP Finance · Tailspin · prepared by daniel.okafor@fabrikam.example)"],
     });
     const failedCand = baseCandidate({
       id: "cand-2",
@@ -325,6 +329,8 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
       }),
     );
     mocks.replaceCv.mockResolvedValue(undefined);
+    mocks.downloadPositionReportsZip.mockResolvedValue(undefined);
+    mocks.downloadCandidateReport.mockResolvedValue(undefined);
     mocks.regenerateReports.mockRejectedValueOnce(new Error("This report is already regenerating."));
 
     render(
@@ -333,36 +339,56 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
       </TooltipProvider>,
     );
 
-    // Batch ZIP download and individual .docx download links are wired
-    const zipLink = await screen.findByRole("link", { name: /download all \(\.zip\)/i });
-    expect(zipLink).toHaveAttribute("href", "/api/positions/pos-1/reports.zip");
-    expect(
-      screen.getByRole("link", { name: "Download Henrik Dahl's report (.docx)" }),
-    ).toHaveAttribute("href", "/api/positions/pos-1/candidates/cand-1/report");
+    // Authenticated ZIP and individual .docx downloads route through data helpers
+    const zipBtn = await screen.findByRole("button", { name: /download all \(\.zip\)/i });
+    await user.click(zipBtn);
+    await waitFor(() =>
+      expect(mocks.downloadPositionReportsZip).toHaveBeenCalledWith(
+        "pos-1",
+        "Chief Financial Officer_Contoso Energy_reports.zip",
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Download Henrik Dahl's report (.docx)" }));
+    await waitFor(() =>
+      expect(mocks.downloadCandidateReport).toHaveBeenCalledWith(
+        "pos-1",
+        "cand-1",
+        "Henrik_Dahl.docx",
+      ),
+    );
 
     // Duplicate badge + tooltip and blank-field count indicator
     const dupBadge = screen.getByText("Possible duplicate");
     await user.hover(dupBadge);
     expect(
-      await screen.findByRole("tooltip", { name: /daniel\.okafor@fabrikam\.example/i }),
+      await screen.findByRole("tooltip", { name: /VP Finance · Tailspin/i }),
     ).toBeInTheDocument();
     expect(screen.getByText("2 blank fields")).toBeInTheDocument();
 
     // Failed report offers Retry and surfaces 409 error inline while keeping .docx downloadable
     expect(
-      screen.getByRole("link", { name: "Download Lukas Berg's report (.docx)" }),
-    ).toHaveAttribute("href", "/api/positions/pos-1/candidates/cand-2/report");
+      screen.getByRole("button", { name: "Download Lukas Berg's report (.docx)" }),
+    ).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("This report is already regenerating.")).toBeInTheDocument();
 
-    // Open CandidateSheet and verify cover metadata, blank field list, and Word comments guidance
+    // Open CandidateSheet and verify cover metadata, duplicate section, blank field list, and Word comments guidance
     await user.click(screen.getByRole("button", { name: "Henrik Dahl" }));
     const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByText("Possible duplicate")).toBeInTheDocument();
+    expect(
+      within(sheet).getByText(/VP Finance · Tailspin · prepared by daniel\.okafor@fabrikam\.example/i),
+    ).toBeInTheDocument();
     expect(within(sheet).getByText("Left blank · not in the CV")).toBeInTheDocument();
     expect(within(sheet).getByText("Mobile")).toBeInTheDocument();
     expect(within(sheet).getByText("Nationality")).toBeInTheDocument();
     expect(within(sheet).getByText(consultantUser.email)).toBeInTheDocument();
     expect(within(sheet).getByText(/write your comments in word/i)).toBeInTheDocument();
+
+    // Download error inside CandidateSheet surfaces inline (and routes 401 to reportError)
+    mocks.downloadCandidateReport.mockRejectedValueOnce(new Error("Generated report file not found."));
+    await user.click(within(sheet).getByRole("button", { name: /download \.docx/i }));
+    expect(await within(sheet).findByText("Generated report file not found.")).toBeInTheDocument();
 
     // Non-PDF CV replacement is rejected inline in the sheet
     const sheetInput = sheet.querySelector('input[type="file"]') as HTMLInputElement;

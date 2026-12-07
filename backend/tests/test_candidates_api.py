@@ -196,6 +196,7 @@ async def pipeline_env(
 ) -> dict[str, Any]:
     blobs: dict[str, bytes] = {}
     deleted_blobs: list[str] = []
+    deleted_prefixes: list[str] = []
 
     async def _upload(path: str, data: bytes, _content_type: str | None = None) -> None:
         blobs[path] = data
@@ -209,7 +210,18 @@ async def pipeline_env(
         deleted_blobs.append(path)
         blobs.pop(path, None)
 
-    blob_ops = BlobOps(upload=_upload, download=_download, delete=_delete)
+    async def _delete_prefix(prefix: str) -> None:
+        deleted_prefixes.append(prefix)
+        for key in [k for k in blobs if k.startswith(prefix)]:
+            deleted_blobs.append(key)
+            blobs.pop(key, None)
+
+    blob_ops = BlobOps(
+        upload=_upload,
+        download=_download,
+        delete=_delete,
+        delete_prefix=_delete_prefix,
+    )
     event_hub = PositionEventHub()
     ai_client = MockAIClient()
     token_bucket = SlidingWindowTokenBucket(tpm_limit=10_000)
@@ -257,6 +269,7 @@ async def pipeline_env(
         yield {
             "blobs": blobs,
             "deleted_blobs": deleted_blobs,
+            "deleted_prefixes": deleted_prefixes,
             "blob_ops": blob_ops,
             "event_hub": event_hub,
             "pipeline": pipeline,
@@ -276,6 +289,19 @@ async def test_unauthenticated_candidate_endpoints_return_401(
     pos_id = pipeline_env["position"].id
     cand_id = uuid.uuid4()
     assert (await api_client.get(f"/api/positions/{pos_id}/events")).status_code == 401
+    assert (
+        await api_client.post(
+            f"/api/positions/{pos_id}/candidates/upload",
+            files=[("files", ("cv.pdf", b"%PDF-1.4\n", "application/pdf"))],
+            data={"client_ids": ["u-1"]},
+        )
+    ).status_code == 401
+    assert (
+        await api_client.post(
+            f"/api/positions/{pos_id}/candidates/{cand_id}/cv",
+            files={"file": ("cv.pdf", b"%PDF-1.4\n", "application/pdf")},
+        )
+    ).status_code == 401
     assert (await api_client.post(f"/api/positions/{pos_id}/regenerate")).status_code == 401
     assert (
         await api_client.post(f"/api/positions/{pos_id}/candidates/{cand_id}/regenerate")
@@ -483,7 +509,9 @@ async def test_regeneration_concurrent_guard_cv_replace_delete_and_dedup_zip(
     assert len(detail["candidates"]) == 2
     cand_a_id = detail["candidates"][0]["id"]
     cand_b_id = detail["candidates"][1]["id"]
-    assert detail["candidates"][0]["duplicate_of"] == [CONSULTANT_EMAIL]
+    assert detail["candidates"][0]["duplicate_of"] == [
+        f"Henrik Dahl (Chief Operating Officer · Nordic Energy · prepared by {CONSULTANT_EMAIL})"
+    ]
 
     # Batch .zip deduplicates identical names cleanly
     zip_resp = await api_client.get(f"/api/positions/{pos_id}/reports.zip")
@@ -948,6 +976,130 @@ async def test_subset_bulk_regen_refreshes_prepared_by_cv_replace_errors_and_pos
     assert (
         await api_client.get(f"/api/positions/{pos_id}/candidates/{erik_id}/report")
     ).status_code == 200
+
+
+async def test_pii_free_blob_paths_prefix_deletion_name_truncation_and_post_commit_safety(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+    pipeline: CvPipeline = pipeline_env["pipeline"]
+    blobs: dict[str, bytes] = pipeline_env["blobs"]
+
+    # 1. Extracted full_name > 255 chars is truncated and never embedded in blob paths (PII)
+    long_name = "Alexandrina " + ("von-Habsburg-" * 25)
+    assert len(long_name) > 255
+    cv_bytes = _make_pdf(
+        f"{long_name}\n"
+        "Chief Commercial Officer at EuroRail\n"
+        "Email: alex@example.test\n"
+        "Mobile: +46 70 333 4455\n"
+        "Experience: Led commercial transformation across continental Europe for 15 years."
+    )
+    resp = await api_client.post(
+        f"/api/positions/{pos_id}/candidates/upload",
+        files=[("files", ("long_name.pdf", cv_bytes, "application/pdf"))],
+        data={"client_ids": ["long-1"]},
+    )
+    assert resp.status_code == 202
+    await pipeline.wait_idle()
+
+    detail = (await api_client.get(f"/api/positions/{pos_id}")).json()
+    cand_id = detail["candidates"][0]["id"]
+    assert len(detail["candidates"][0]["full_name"]) <= 255
+
+    cand_obj = await db_session.get(Candidate, uuid.UUID(cand_id))
+    assert cand_obj is not None and cand_obj.report is not None
+    assert cand_obj.report.docx_file_path.endswith("/report.docx")
+    assert "Alexandrina" not in cand_obj.report.docx_file_path
+
+    # 2. Post-commit refresh error during rebuild must NOT delete the newly committed .docx blob
+    orig_refresh = db_session.refresh
+
+    async def _boom_refresh(*args: Any, **kwargs: Any) -> None:
+        if len(args) >= 2:
+            raise RuntimeError("Simulated post-commit refresh failure")
+        await orig_refresh(*args, **kwargs)
+
+    db_session.refresh = _boom_refresh  # type: ignore[method-assign]
+    try:
+        regen = await api_client.post(f"/api/positions/{pos_id}/candidates/{cand_id}/regenerate")
+        assert regen.status_code == 202
+        await pipeline.wait_idle()
+    finally:
+        db_session.refresh = orig_refresh  # type: ignore[method-assign]
+
+    await db_session.refresh(cand_obj.report)
+    assert cand_obj.report.status == "ready"
+    assert cand_obj.report.docx_file_path in blobs
+    assert cand_obj.report.docx_file_path.endswith("/report.docx")
+
+    # 3. Manager candidate delete wipes by candidate prefix (catching any concurrent/extra blobs)
+    extra_blob = f"positions/{pos_id}/reports/{cand_id}/concurrent_run/report.docx"
+    blobs[extra_blob] = b"concurrent-artifact"
+    await _login(api_client, MANAGER_EMAIL)
+    del_resp = await api_client.delete(f"/api/positions/{pos_id}/candidates/{cand_id}")
+    assert del_resp.status_code == 204
+    assert f"positions/{pos_id}/cvs/{cand_id}/" in pipeline_env["deleted_prefixes"]
+    assert f"positions/{pos_id}/reports/{cand_id}/" in pipeline_env["deleted_prefixes"]
+    assert extra_blob not in blobs
+
+
+async def test_replace_cv_rejects_non_cv_and_non_english_without_destroying_original_files(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+    pipeline: CvPipeline = pipeline_env["pipeline"]
+    blobs: dict[str, bytes] = pipeline_env["blobs"]
+
+    good_pdf = _make_pdf(
+        "Soren Lind\n"
+        "Chief Operating Officer at Baltic Wind\n"
+        "Email: soren@example.test\n"
+        "Mobile: +46 70 555 6677\n"
+        "Experience: Led wind energy operations across Northern Europe for 14 years."
+    )
+    up = await api_client.post(
+        f"/api/positions/{pos_id}/candidates/upload",
+        files=[("files", ("soren_cv.pdf", good_pdf, "application/pdf"))],
+        data={"client_ids": ["s-1"]},
+    )
+    assert up.status_code == 202
+    await pipeline.wait_idle()
+
+    detail = (await api_client.get(f"/api/positions/{pos_id}")).json()
+    cand_id = detail["candidates"][0]["id"]
+    cand_obj = await db_session.get(Candidate, uuid.UUID(cand_id))
+    assert cand_obj is not None and cand_obj.report is not None
+    orig_cv_path = cand_obj.cv_file_path
+    orig_docx_path = cand_obj.report.docx_file_path
+    orig_docx_bytes = blobs[orig_docx_path]
+
+    # Attempting to replace CV with a cover letter must fail classification and preserve originals
+    cover_pdf = _make_pdf(
+        "Dear Hiring Committee,\n"
+        "I am writing to express my strong interest in this position.\n"
+        "Thank you for your time and consideration."
+    )
+    rep = await api_client.post(
+        f"/api/positions/{pos_id}/candidates/{cand_id}/cv",
+        files={"file": ("cover_letter.pdf", cover_pdf, "application/pdf")},
+    )
+    assert rep.status_code == 202
+    await pipeline.wait_idle()
+
+    after = (await api_client.get(f"/api/positions/{pos_id}")).json()
+    assert after["candidates"][0]["full_name"] == "Soren Lind"
+    assert after["candidates"][0]["status"] == "failed"
+    assert orig_cv_path in blobs
+    assert blobs[orig_docx_path] == orig_docx_bytes
+
+
 
 
 

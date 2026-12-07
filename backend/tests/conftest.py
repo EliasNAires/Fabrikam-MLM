@@ -56,6 +56,9 @@ class AsyncSessionAdapter:
     async def refresh(self, instance: Any, *args: Any, **kwargs: Any) -> None:
         self._session.refresh(instance, *args, **kwargs)
 
+    def expire_all(self) -> None:
+        self._session.expire_all()
+
     async def close(self) -> None:
         self._session.close()
 

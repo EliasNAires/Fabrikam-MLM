@@ -8,7 +8,6 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { reportDownloadUrl } from "@/lib/data";
 import { formatDate } from "@/lib/format";
 import { isReportBusy, reportStatusView } from "@/lib/status";
 import type { CandidateRow, PositionDetail } from "@/lib/types";
@@ -18,12 +17,21 @@ interface CandidateSheetProps {
   candidate: CandidateRow | null;
   error?: string | null;
   onClose: () => void;
+  onDownload: (candidate: CandidateRow) => void;
   onUploadNewerCv: (candidate: CandidateRow, file: File) => void;
   onRegenerate: (candidate: CandidateRow) => void;
 }
 
 /** Screen 06. Download is the one main action; comments are written in Word, not here. */
-export function CandidateSheet({ position, candidate, error, onClose, onUploadNewerCv, onRegenerate }: CandidateSheetProps) {
+export function CandidateSheet({
+  position,
+  candidate,
+  error,
+  onClose,
+  onDownload,
+  onUploadNewerCv,
+  onRegenerate,
+}: CandidateSheetProps) {
   const picker = useFilePicker({
     accept: ".pdf",
     onFiles: ([file]) => candidate && file && onUploadNewerCv(candidate, file),
@@ -41,8 +49,9 @@ export function CandidateSheet({ position, candidate, error, onClose, onUploadNe
               </p>
               <SheetTitle className="mt-2 text-xl font-semibold">{candidate.fullName}</SheetTitle>
               <SheetDescription className="text-sm">{candidate.headline ?? "Current role not in the CV"}</SheetDescription>
-              <div className="mt-2" aria-live="polite">
+              <div className="mt-2 flex flex-wrap items-center gap-1.5" aria-live="polite">
                 <StatusBadge view={reportStatusView(candidate.status)} />
+                {candidate.duplicateOf.length > 0 && <Badge tone="warning">Possible duplicate</Badge>}
               </div>
             </SheetHeader>
 
@@ -61,11 +70,9 @@ export function CandidateSheet({ position, candidate, error, onClose, onUploadNe
                     Template v{candidate.templateVersion} · generated {formatDate(candidate.generatedAt)}
                   </p>
                 </div>
-                <Button asChild>
-                  <a href={reportDownloadUrl(position.id, candidate.id)} download>
-                    <Download strokeWidth={1.8} />
-                    Download .docx
-                  </a>
+                <Button onClick={() => onDownload(candidate)}>
+                  <Download strokeWidth={1.8} />
+                  Download .docx
                 </Button>
               </div>
               {candidate.status === "failed" && (
@@ -87,6 +94,17 @@ export function CandidateSheet({ position, candidate, error, onClose, onUploadNe
                   <dd>{position.hiringCompany}</dd>
                 </dl>
               </section>
+
+              {candidate.duplicateOf.length > 0 && (
+                <section>
+                  <h3 className="text-sm font-semibold">Possible duplicate in this position</h3>
+                  <ul className="mt-2 list-disc space-y-1 pl-5 text-[13px] text-muted-foreground">
+                    {candidate.duplicateOf.map((match, idx) => (
+                      <li key={`${idx}-${match}`}>{match}</li>
+                    ))}
+                  </ul>
+                </section>
+              )}
 
               {candidate.blankFields.length > 0 && (
                 <section>

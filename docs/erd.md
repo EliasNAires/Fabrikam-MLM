@@ -35,7 +35,7 @@ erDiagram
     uuid candidate_id FK "unique"
     uuid template_id FK
     uuid generated_by FK "prints user email as Prepared by"
-    string status "ready queued extracting generating failed"
+    string status "ready queued validating extracting generating failed"
     json extracted_data "what the AI read from the CV"
     json blank_fields "labels left blank (count = length)"
     string docx_file_path "blob"
@@ -56,8 +56,8 @@ erDiagram
 ## What Is Saved (and What Is Not)
 
 * **Only successful work is saved.** A Candidate and its Report are created together once the first report is generated. Flagged and failed uploads live only in the uploader's browser session. Unconfirmed template drafts live strictly in FastAPI's in-memory draft store (owner-scoped, 30-minute TTL) and are never written to PostgreSQL or Blob Storage until the Manager clicks Confirm (which uploads `templates/{template_id}.docx` to Blob Storage before committing the PostgreSQL transaction, cleaning up the blob if the DB commit fails).
-* **Saved `REPORT.status` covers regenerations only.** An existing report shows `queued` → `extracting` → `generating` → `ready`, or `failed` with a Retry action. Transitions into `queued` use an atomic conditional `UPDATE` (`status NOT IN ('queued', 'validating', 'extracting', 'generating')`) so concurrent regenerations cannot race. New `.docx` (and replacement PDF) blobs are written to unique paths and the previous `.docx` and data stay intact until DB commit succeeds. Failure metadata (error type and stage timings, never PII) goes to application logs / Application Insights, not the database.
-* **Computed on demand, never stored:** `Possible duplicate` matches (`duplicate_of[]`, matching candidates' `prepared_by_email` for the same `full_name` within the Position), nullable `headline` (`"Current role · Company"` projected from `REPORT.extracted_data`), `field_count` per Template version (length of `TEMPLATE.schema.fields`), and `report_count` per Template version.
+* **Saved `REPORT.status` covers regenerations and CV replacements only.** An existing report shows `queued` → `validating` (CV replacement only) → `extracting` → `generating` → `ready`, or `failed` with a Retry action. Transitions into `queued` use an atomic conditional `UPDATE` (`status NOT IN ('queued', 'validating', 'extracting', 'generating')`) so concurrent regenerations cannot race. New `.docx` (and replacement PDF) blobs are written to unique PII-free paths (`…/report.docx`) and the previous `.docx` and data stay intact until DB commit succeeds (post-commit errors never delete committed blobs). Failure metadata (error type and stage timings, never PII) goes to application logs / Application Insights, not the database.
+* **Computed on demand, never stored:** `Possible duplicate` matches (`duplicate_of[]`, matching candidates' name, optional headline, and `prepared_by_email` for the same `full_name` within the Position), nullable `headline` (`"Current role · Company"` projected from `REPORT.extracted_data`), `field_count` per Template version (length of `TEMPLATE.schema.fields`), and `report_count` per Template version.
 
 ## Key Modeling Choices
 
@@ -77,5 +77,5 @@ erDiagram
 
 ## Deletion
 
-* Deleting a Position deletes its Candidates and Reports (`ON DELETE CASCADE`); the app then deletes the Position's Blob Storage folder.
-* Blob layout: `positions/{position_id}/cvs/…`, `positions/{position_id}/reports/…`, `templates/{template_id}.docx`.
+* Deleting a Position deletes its Candidates and Reports (`ON DELETE CASCADE`); the app then deletes the Position's Blob Storage folder (`positions/{position_id}/`). Deleting an individual Candidate deletes its DB rows and wipes both candidate blob prefixes (`positions/{position_id}/cvs/{candidate_id}/` and `positions/{position_id}/reports/{candidate_id}/`).
+* Blob layout (PII-free): `positions/{position_id}/cvs/{candidate_id}/{uuid}.pdf`, `positions/{position_id}/reports/{candidate_id}/{uuid}/report.docx`, `templates/{template_id}.docx`.

@@ -26,10 +26,10 @@ const candidate: CandidateRow = {
 };
 
 const actionProps = {
-  positionId: "p1",
   candidate,
   activeTemplateVersion: 3,
   onOpen: vi.fn(),
+  onDownload: vi.fn(),
   onRegenerate: vi.fn(),
   onDelete: vi.fn(),
 };

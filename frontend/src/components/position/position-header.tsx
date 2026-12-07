@@ -5,7 +5,6 @@ import { useFilePicker } from "@/components/file-picker";
 import { PageHeader } from "@/components/kit";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { positionZipUrl } from "@/lib/data";
 import { plural } from "@/lib/format";
 import type { PositionDetail, Role } from "@/lib/types";
 
@@ -18,6 +17,7 @@ interface PositionHeaderProps {
   /** Hidden while the empty-state dropzone is already on screen. */
   showUpload: boolean;
   onUpload: (files: File[]) => void;
+  onDownloadZip: () => void;
   onRegenerateAll: () => void;
   onDelete: () => void;
 }
@@ -29,6 +29,7 @@ export function PositionHeader({
   regenerating,
   showUpload,
   onUpload,
+  onDownloadZip,
   onRegenerateAll,
   onDelete,
 }: PositionHeaderProps) {
@@ -50,19 +51,10 @@ export function PositionHeader({
               Regenerate all
             </Button>
           )}
-          {hasReports ? (
-            <Button variant="outline" asChild>
-              <a href={positionZipUrl(position.id)} download>
-                <Download strokeWidth={1.8} />
-                Download all (.zip)
-              </a>
-            </Button>
-          ) : (
-            <Button variant="outline" disabled>
-              <Download strokeWidth={1.8} />
-              Download all (.zip)
-            </Button>
-          )}
+          <Button variant="outline" disabled={!hasReports} onClick={onDownloadZip}>
+            <Download strokeWidth={1.8} />
+            Download all (.zip)
+          </Button>
           {/* The empty state's dropzone is the one main action until a CV or batch is shown. */}
           {showUpload && (
             <Button onClick={picker.open}>

@@ -285,6 +285,65 @@ export const reportDownloadUrl = (positionId: string, candidateId: string) =>
   `/api/positions/${positionId}/candidates/${candidateId}/report`;
 export const positionZipUrl = (positionId: string) => `/api/positions/${positionId}/reports.zip`;
 
+function parseDownloadFilename(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      // Fall back to plain filename parameter if percent-encoding is malformed.
+    }
+  }
+  const quotedMatch = /filename="([^"]+)"/i.exec(header);
+  if (quotedMatch?.[1]) return quotedMatch[1];
+  const bareMatch = /filename=([^;]+)/i.exec(header);
+  return bareMatch?.[1]?.trim() || fallback;
+}
+
+async function downloadFile(url: string, fallbackFileName: string): Promise<void> {
+  const response = await fetch(url, { credentials: "include" });
+  assertAuthenticated(response);
+  if (!response.ok) {
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      body = undefined;
+    }
+    throw new Error(extractErrorMessage(body, "Unable to download file."));
+  }
+
+  const blob = await response.blob();
+  const fileName = parseDownloadFilename(response.headers.get("Content-Disposition"), fallbackFileName);
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function downloadCandidateReport(
+  positionId: string,
+  candidateId: string,
+  fallbackFileName: string,
+): Promise<void> {
+  await downloadFile(reportDownloadUrl(positionId, candidateId), fallbackFileName);
+}
+
+export async function downloadPositionReportsZip(
+  positionId: string,
+  fallbackFileName: string,
+): Promise<void> {
+  await downloadFile(positionZipUrl(positionId), fallbackFileName);
+}
+
 // ---------------------------------------------------------------------------------------
 // CV pipeline, live SSE, regeneration, CV replacement & candidate deletion (live API)
 // ---------------------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import uuid
 from typing import Annotated
 
@@ -10,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.ai import create_ai_client
-from app.adapters.blob import delete_blob, download_blob, upload_blob
+from app.adapters.blob import delete_blob, delete_blobs_by_prefix, download_blob, upload_blob
 from app.adapters.db import get_db_session, get_session_factory
 from app.api.deps import get_current_user, require_manager
 from app.config import Settings, get_settings
@@ -39,6 +40,7 @@ from app.services.zip_export import (
 )
 
 router = APIRouter(prefix="/api/positions/{position_id}", tags=["candidates"])
+logger = logging.getLogger(__name__)
 
 _event_hub = PositionEventHub()
 _pipeline: CvPipeline | None = None
@@ -54,7 +56,15 @@ def _make_default_blob_ops(settings: Settings) -> BlobOps:
     async def _delete(path: str) -> None:
         await delete_blob(settings, path)
 
-    return BlobOps(upload=_upload, download=_download, delete=_delete)
+    async def _delete_prefix(prefix: str) -> None:
+        await delete_blobs_by_prefix(settings, prefix)
+
+    return BlobOps(
+        upload=_upload,
+        download=_download,
+        delete=_delete,
+        delete_prefix=_delete_prefix,
+    )
 
 
 def get_event_hub_dependency() -> PositionEventHub:
@@ -471,28 +481,44 @@ async def delete_candidate(
     db: Annotated[AsyncSession, Depends(get_db_session)],
     blob_ops: Annotated[BlobOps, Depends(get_blob_ops_dependency)],
 ) -> Response:
-    stmt = (
-        select(Candidate)
-        .where(Candidate.id == candidate_id, Candidate.position_id == position_id)
-        .options(
-            selectinload(Candidate.report),
-            selectinload(Candidate.position).selectinload(Position.candidates),
-        )
-    )
-    candidate = await db.scalar(stmt)
-    if candidate is None or candidate.report is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Candidate not found.")
+    candidate = await _require_candidate_with_report(db, position_id, candidate_id)
     cv_path = candidate.cv_file_path
     docx_path = candidate.report.docx_file_path if candidate.report else None
 
-    if candidate.position is not None and candidate in candidate.position.candidates:
-        candidate.position.candidates.remove(candidate)
     await db.delete(candidate)
     await db.commit()
+    db.expire_all()
+
+    prefixes = (
+        f"positions/{position_id}/cvs/{candidate_id}/",
+        f"positions/{position_id}/reports/{candidate_id}/",
+    )
+    if blob_ops.delete_prefix is not None:
+        for prefix in prefixes:
+            try:
+                await blob_ops.delete_prefix(prefix)
+            except Exception as exc:
+                logger.error(
+                    "candidate_blob_prefix_cleanup_failed position_id=%s candidate_id=%s "
+                    "error_type=%s",
+                    position_id,
+                    candidate_id,
+                    type(exc).__name__,
+                )
 
     for path in (cv_path, docx_path):
-        if path:
-            await blob_ops.delete(path)
+        if path and (
+            blob_ops.delete_prefix is None or not any(path.startswith(p) for p in prefixes)
+        ):
+            try:
+                await blob_ops.delete(path)
+            except Exception as exc:
+                logger.error(
+                    "candidate_blob_cleanup_failed position_id=%s candidate_id=%s error_type=%s",
+                    position_id,
+                    candidate_id,
+                    type(exc).__name__,
+                )
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

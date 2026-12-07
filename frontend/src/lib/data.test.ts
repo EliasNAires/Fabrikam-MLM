@@ -5,6 +5,8 @@ import {
   createPosition,
   deleteCandidate,
   deletePosition,
+  downloadCandidateReport,
+  downloadPositionReportsZip,
   DraftExpiredError,
   getPosition,
   getSession,
@@ -592,5 +594,54 @@ describe("frontend data seam (CV pipeline, regeneration, deletion & SSE)", () =>
 
     unsubscribe();
     expect(closed).toBe(true);
+  });
+
+  it("downloadCandidateReport and downloadPositionReportsZip decode RFC 5987 filenames, throw SessionExpiredError on 401, and surface 404 errors", async () => {
+    const createObjectURL = vi.fn(() => "blob:mock-report");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", { ...URL, createObjectURL, revokeObjectURL });
+    const clicked: { download: string; href: string }[] = [];
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName.toLowerCase() === "a") {
+        vi.spyOn(el as HTMLAnchorElement, "click").mockImplementation(() => {
+          clicked.push({
+            download: (el as HTMLAnchorElement).download,
+            href: (el as HTMLAnchorElement).href,
+          });
+        });
+      }
+      return el;
+    });
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response("docx-bytes", {
+          status: 200,
+          headers: {
+            "Content-Disposition":
+              "attachment; filename=\"Lukasz_Nowak.docx\"; filename*=UTF-8''%C5%81ukasz_Nowak.docx",
+          },
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ detail: "Sign in to continue." }, 401))
+      .mockResolvedValueOnce(jsonResponse({ detail: "No ready reports available." }, 404));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await downloadCandidateReport("pos-1", "cand-1", "fallback.docx");
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/positions/pos-1/candidates/cand-1/report", {
+      credentials: "include",
+    });
+    expect(clicked).toEqual([{ download: "Łukasz_Nowak.docx", href: "blob:mock-report" }]);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:mock-report");
+
+    await expect(downloadCandidateReport("pos-1", "cand-1", "fallback.docx")).rejects.toBeInstanceOf(
+      SessionExpiredError,
+    );
+    await expect(downloadPositionReportsZip("pos-1", "reports.zip")).rejects.toThrow(
+      "No ready reports available.",
+    );
   });
 });

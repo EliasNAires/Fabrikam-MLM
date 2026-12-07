@@ -20,6 +20,8 @@ import { batchReducer, emptyBatch, hasUnsavedWork, type BatchItem } from "@/lib/
 import {
   deleteCandidate,
   deletePosition,
+  downloadCandidateReport,
+  downloadPositionReportsZip,
   getPosition,
   regenerateReports,
   replaceCv,
@@ -175,6 +177,30 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     }
   };
 
+  const downloadReport = async (
+    candidate: CandidateRow,
+    onError: (message: string | null) => void = setActionError,
+  ) => {
+    onError(null);
+    try {
+      await downloadCandidateReport(position.id, candidate.id, candidate.reportFileName);
+    } catch (error) {
+      onError(reportError(error));
+    }
+  };
+
+  const downloadZip = async () => {
+    setActionError(null);
+    try {
+      await downloadPositionReportsZip(
+        position.id,
+        `${position.jobTitle}_${position.hiringCompany}_reports.zip`,
+      );
+    } catch (error) {
+      setActionError(reportError(error));
+    }
+  };
+
   const newIds = batch.newCandidateIds;
   const candidates = [...position.candidates].sort(
     (a, b) => Number(newIds.includes(b.id)) - Number(newIds.includes(a.id)),
@@ -194,6 +220,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
         regenerating={regenerating.length > 0}
         showUpload={!isEmpty}
         onUpload={upload}
+        onDownloadZip={() => void downloadZip()}
         onRegenerateAll={() => regenerate(mismatched, setActionError, { bulk: true })}
         onDelete={() => setDeletingPosition(true)}
       />
@@ -226,12 +253,12 @@ export function PositionScreen({ positionId }: { positionId: string }) {
             <RegeneratePanel candidates={regenerating} templateVersion={position.activeTemplateVersion} />
             {candidates.length > 0 && (
               <CandidatesTable
-                positionId={position.id}
                 candidates={candidates}
                 activeTemplateVersion={position.activeTemplateVersion}
                 newCandidateIds={newIds}
                 role={user.role}
                 onOpen={(c) => setOpenId(c.id)}
+                onDownload={(c) => void downloadReport(c, setActionError)}
                 onRegenerate={(c) => regenerate([c])}
                 onDelete={setCandidateToDelete}
               />
@@ -248,6 +275,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
           setOpenId(null);
           setSheetError(null);
         }}
+        onDownload={(c) => void downloadReport(c, setSheetError)}
         onRegenerate={(c) => regenerate([c], setSheetError)}
         onUploadNewerCv={async (c, file) => {
           if (!file.name.toLowerCase().endsWith(".pdf")) {
