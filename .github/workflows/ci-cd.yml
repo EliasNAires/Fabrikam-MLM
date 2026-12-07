@@ -192,20 +192,24 @@ jobs:
             local app_name="$1"
             local expected_image="$2"
             local ready_rev ready_image
-            ready_rev=$(az containerapp show \
-              --name "$app_name" \
-              --resource-group "$RESOURCE_GROUP" \
-              --query "properties.latestReadyRevisionName" -o tsv)
-            ready_image=$(az containerapp revision show \
-              --name "$app_name" \
-              --resource-group "$RESOURCE_GROUP" \
-              --revision "$ready_rev" \
-              --query "properties.template.containers[0].image" -o tsv)
-            echo "${app_name}: latestReadyRevision=${ready_rev} image=${ready_image}"
-            if [ "$ready_image" != "$expected_image" ]; then
-              echo "ERROR: ${app_name} ready revision image (${ready_image}) != expected (${expected_image})"
-              exit 1
-            fi
+            for attempt in $(seq 1 12); do
+              ready_rev=$(az containerapp show \
+                --name "$app_name" \
+                --resource-group "$RESOURCE_GROUP" \
+                --query "properties.latestReadyRevisionName" -o tsv)
+              ready_image=$(az containerapp revision show \
+                --name "$app_name" \
+                --resource-group "$RESOURCE_GROUP" \
+                --revision "$ready_rev" \
+                --query "properties.template.containers[0].image" -o tsv)
+              echo "Attempt ${attempt}/12 ${app_name}: latestReadyRevision=${ready_rev} image=${ready_image}"
+              if [ "$ready_image" = "$expected_image" ]; then
+                return 0
+              fi
+              sleep 5
+            done
+            echo "ERROR: ${app_name} ready revision image (${ready_image}) != expected (${expected_image})"
+            exit 1
           }
 
           if [ "$BACKEND_CHANGED" = "true" ]; then

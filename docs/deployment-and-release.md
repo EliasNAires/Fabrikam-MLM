@@ -93,9 +93,9 @@ sequenceDiagram
 * **Idempotent Startup Bootstrap:** On Backend container start, `entrypoint.sh` executes:
   1. `alembic upgrade head` (applies schema migrations idempotently)
   2. `python -m app.services.seed` (seeds Consultant and Manager accounts if absent)
-  3. `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log` (structured JSON request logs are emitted by FastAPI's ASGI middleware while skipping `/api/health` noise)
+  3. `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log --no-server-header` (structured JSON request logs are emitted by FastAPI's ASGI middleware while skipping `/api/health` noise and hiding the server banner)
   Azure Container Apps startup/liveness probes check `/api/health` (`SELECT 1` on PostgreSQL + read-only Blob container verification via `get_container_properties()`) before shifting traffic to a new revision.
-* **HTTPS Cookies & Unbuffered SSE:** Production sets `COOKIE_SECURE=true` and `MOCK_AI=false`. Live batch updates stream through Azure's Envoy ingress and Next.js's dedicated SSE Route Handler (`/api/positions/[id]/events`) with `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, and 15-second `: ping` heartbeats to prevent proxy buffering or idle disconnects.
+* **HTTPS Cookies, Security Headers & Unbuffered SSE:** Production sets `COOKIE_SECURE=true` and `MOCK_AI=false`. Next.js sets strict response security headers (`Strict-Transport-Security`, `Content-Security-Policy` with `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`), disables `X-Powered-By`, and applies `Cache-Control: no-store` to proxied `/api/*` responses carrying candidate or user data. Live batch updates stream through Azure's Envoy ingress and Next.js's dedicated SSE Route Handler (`/api/positions/[id]/events`) with `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, and 15-second `: ping` heartbeats to prevent proxy buffering or idle disconnects.
 * **Local Packaging Verification (`compose.prod.yaml`):** An optional Compose override (`docker compose -f compose.yaml -f compose.prod.yaml up --build`) validates both production Dockerfiles, `entrypoint.sh` migrations/seeding, and Next.js → FastAPI unbuffered SSE proxying locally before pushing images to ACR.
 
 ---
