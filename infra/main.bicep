@@ -295,11 +295,12 @@ resource kvSecretSeedPassword 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   }
 }
 
-// 7. Container Apps Environment (Consumption)
-resource containerAppsEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
+// 7. Container Apps Environment (Standard Workload Profiles - Consumption; required for Key Vault secret refs)
+resource containerAppsEnv 'Microsoft.App/managedEnvironments@2026-07-01' = {
   name: containerAppsEnvName
   location: location
   properties: {
+    environmentMode: 'WorkloadProfiles'
     appLogsConfiguration: {
       destination: 'log-analytics'
       logAnalyticsConfiguration: {
@@ -307,6 +308,12 @@ resource containerAppsEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
         sharedKey: logAnalytics.listKeys().primarySharedKey
       }
     }
+    workloadProfiles: [
+      {
+        name: 'Consumption'
+        workloadProfileType: 'Consumption'
+      }
+    ]
   }
 }
 
@@ -322,6 +329,7 @@ resource backendApp 'Microsoft.App/containerApps@2024-03-01' = if (deployContain
   }
   properties: {
     managedEnvironmentId: containerAppsEnv.id
+    workloadProfileName: 'Consumption'
     configuration: {
       activeRevisionsMode: 'Single'
       ingress: {
@@ -483,6 +491,7 @@ resource frontendApp 'Microsoft.App/containerApps@2024-03-01' = if (deployContai
   }
   properties: {
     managedEnvironmentId: containerAppsEnv.id
+    workloadProfileName: 'Consumption'
     configuration: {
       activeRevisionsMode: 'Single'
       ingress: {

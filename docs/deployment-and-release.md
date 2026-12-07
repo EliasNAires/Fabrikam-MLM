@@ -17,7 +17,7 @@ flowchart TB
     subgraph RG["Azure Resource Group (Provisioned via infra/main.bicep)"]
         ACR["Azure Container Registry (ACR Basic)<br/>adminUserEnabled: false<br/>Immutable :&lt;git-sha&gt; Images"]
 
-        subgraph ACA["Azure Container Apps Environment (Consumption)"]
+        subgraph ACA["Azure Container Apps Environment (Workload Profiles · Consumption)"]
             FE["Frontend Container App<br/>Next.js Standalone (0.25 vCPU / 0.5 GiB)<br/>External HTTPS Ingress · Fixed 1:1 Replica<br/>Runtime env: BACKEND_URL only"]
             BE["Backend Container App<br/>FastAPI + Uvicorn (0.5 vCPU / 1 GiB)<br/>Internal Ingress Only · Fixed 1:1 Replica<br/>asyncio.Queue · Token Pacer · pymupdf · python-docx"]
         end
@@ -50,6 +50,7 @@ flowchart TB
 ### Key Hosting Choices
 * **External Frontend + Internal Backend (D18):** Only the Next.js Container App has external HTTPS ingress. The FastAPI Container App uses **Internal Ingress Only**, making it unreachable from the public internet and eliminating CORS configuration.
 * **Fixed 1:1 Replicas:** Both Container Apps run at `minReplicas: 1, maxReplicas: 1`. The Backend must remain single-replica because in-progress CV batches, the 60-second sliding-window token bucket, and unconfirmed template drafts (30-minute TTL) live in memory (D16). Fixing the Frontend at `1:1` eliminates cold starts during live demos and reviews.
+* **Workload Profiles (Consumption) Environment:** `infra/main.bicep` explicitly configures `environmentMode: 'WorkloadProfiles'` (`Microsoft.App/managedEnvironments@2026-07-01`) with a `Consumption` workload profile so Azure Container Apps support Key Vault secret references (`keyVaultUrl`), which are disallowed on Azure's streamlined `Express` environment mode.
 * **PostgreSQL Firewall Baseline:** Initial deployment enables `AllowAllAzureServicesAndResourcesWithinAzureIps` (`0.0.0.0` → `0.0.0.0`) with mandatory TLS (`ssl=require`) on `DATABASE_URL`. Isolating PostgreSQL into a dedicated VNet with a delegated private subnet and Private DNS Zone is tracked as a post-deploy hardening upgrade.
 
 ---
@@ -160,12 +161,16 @@ flowchart LR
 
 Run all live `az` commands from an authenticated operator terminal (`az login`) so live Azure credentials and `@secure()` secrets never pass through an automated agent or commit history.
 
-### 7.1 Pre-Deploy PostgreSQL SKU Availability Check
+### 7.1 Pre-Deploy Region Policy & PostgreSQL SKU Availability Check
 
-Confirm `Standard_B1ms` is available in your target region before creating the Resource Group:
+Confirm your target region is permitted by any subscription region policy (common on Azure for Students / Free subscriptions) and supports `Standard_B1ms` before creating the Resource Group:
 
 ```bash
-LOCATION="eastus2"
+# Optional: check subscription region policy allow-list (empty if unrestricted)
+az policy assignment list \
+  --query "[].parameters.listOfAllowedLocations.value[]" -o tsv | sort -u
+
+LOCATION="mexicocentral"
 RG="rg-fabrikam-prod"
 
 az postgres flexible-server list-skus --location "$LOCATION" \
@@ -176,8 +181,8 @@ az postgres flexible-server list-skus --location "$LOCATION" \
 ### 7.2 Provision Infrastructure & Roll Out Initial Images
 
 Create the Resource Group and run a clean two-pass idempotent Bicep deployment:
-1. **Pass 1 (`deployContainerApps=false`):** Provisions ACR, both UAMIs + RBAC role assignments (giving Azure RBAC propagation a head start), Key Vault + secrets, PostgreSQL 16, private Blob Storage (`fabrikam-files`), Log Analytics + Application Insights, and the Container Apps Environment.
-2. **Build & push initial images** via `az acr build`.
+1. **Pass 1 (`deployContainerApps=false`):** Provisions ACR, both UAMIs + RBAC role assignments (giving Azure RBAC propagation a head start), Key Vault + secrets, PostgreSQL 16, private Blob Storage (`fabrikam-files`), Log Analytics + Application Insights, and the Container Apps Environment (`WorkloadProfiles`).
+2. **Build & push initial images** via `az acr login` + local `docker build --platform linux/amd64` + `docker push` (works on all Azure subscriptions, including Student/Free subscriptions where remote ACR Tasks / `az acr build` is restricted).
 3. **Pass 2 (`deployContainerApps=true`):** Provisions the Backend (internal) and Frontend (external) Container Apps wired to the freshly pushed images and `/api/health` probes.
 
 ```bash
@@ -208,8 +213,11 @@ ACR_LOGIN_SERVER=$(az deployment group show -g "$RG" -n main --query properties.
 INIT_TAG=$(git rev-parse HEAD)
 
 # Build and push immutable commit-SHA images to ACR
-az acr build --registry "$ACR_NAME" --image "backend:${INIT_TAG}" ./backend
-az acr build --registry "$ACR_NAME" --image "frontend:${INIT_TAG}" ./frontend
+az acr login --name "$ACR_NAME"
+docker build --platform linux/amd64 -t "${ACR_LOGIN_SERVER}/backend:${INIT_TAG}" ./backend
+docker push "${ACR_LOGIN_SERVER}/backend:${INIT_TAG}"
+docker build --platform linux/amd64 -t "${ACR_LOGIN_SERVER}/frontend:${INIT_TAG}" ./frontend
+docker push "${ACR_LOGIN_SERVER}/frontend:${INIT_TAG}"
 
 # Pass 2: Provision Backend + Frontend Container Apps on the built images
 az deployment group create \
@@ -241,23 +249,26 @@ az deployment group show -g "$RG" -n main --query properties.outputs -o table
 
 ### 7.3 One-Time GitHub Actions OIDC Setup
 
-Create an Entra ID App Registration + Federated Credential scoped strictly to `main` and grant `Contributor` strictly on the single Resource Group (`$RG`):
+Create a Resource-Group-scoped **User-Assigned Managed Identity (UAMI)** with an OIDC Federated Credential scoped strictly to `main` and grant `Contributor` strictly on the single Resource Group (`$RG`). Using a UAMI requires zero Entra ID Directory admin permissions (works on university and locked-down enterprise tenants) and tears down cleanly with `az group delete`:
 
 ```bash
 GITHUB_ORG="<github-owner-or-org>"
 GITHUB_REPO="<github-repo-name>"
 SUBSCRIPTION_ID=$(az account show --query id -o tsv)
 TENANT_ID=$(az account show --query tenantId -o tsv)
+OIDC_UAMI="fabrikam-uami-github-oidc"
 
-APP_ID=$(az ad app create --display-name "fabrikam-github-oidc" --query appId -o tsv)
-SP_OBJECT_ID=$(az ad sp create --id "$APP_ID" --query id -o tsv)
+az identity create --name "$OIDC_UAMI" --resource-group "$RG" --location "$LOCATION"
+APP_ID=$(az identity show -g "$RG" -n "$OIDC_UAMI" --query clientId -o tsv)
+SP_OBJECT_ID=$(az identity show -g "$RG" -n "$OIDC_UAMI" --query principalId -o tsv)
 
-az ad app federated-credential create --id "$APP_ID" --parameters "{
-  \"name\": \"github-main-deploy\",
-  \"issuer\": \"https://token.actions.githubusercontent.com\",
-  \"subject\": \"repo:${GITHUB_ORG}/${GITHUB_REPO}:ref:refs/heads/main\",
-  \"audiences\": [\"api://AzureADTokenExchange\"]
-}"
+az identity federated-credential create \
+  --name "github-main-deploy" \
+  --identity-name "$OIDC_UAMI" \
+  --resource-group "$RG" \
+  --issuer "https://token.actions.githubusercontent.com" \
+  --subject "repo:${GITHUB_ORG}/${GITHUB_REPO}:ref:refs/heads/main" \
+  --audiences "api://AzureADTokenExchange"
 
 az role assignment create \
   --assignee-object-id "$SP_OBJECT_ID" \
@@ -276,7 +287,7 @@ Configure these in **Settings → Secrets and variables → Actions** for `.gith
 
 | Type | Name | Value Source |
 | :--- | :--- | :--- |
-| **Secret** | `AZURE_CLIENT_ID` | Entra ID App Registration `appId` from Section 7.3 |
+| **Secret** | `AZURE_CLIENT_ID` | GitHub OIDC UAMI `clientId` from Section 7.3 |
 | **Secret** | `AZURE_TENANT_ID` | Azure Tenant ID from Section 7.3 |
 | **Secret** | `AZURE_SUBSCRIPTION_ID` | Azure Subscription ID from Section 7.3 |
 | **Variable** | `AZURE_RESOURCE_GROUP` | Resource Group name (e.g., `rg-fabrikam-prod`) |
