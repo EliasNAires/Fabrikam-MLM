@@ -54,17 +54,27 @@ export function CandidatesTable({ candidates, newCandidateIds, ...actions }: Can
               onClick={() => actions.onOpen(candidate)}
             >
               <TableCell className="py-3 pl-4">
-                <button
-                  type="button"
-                  className="text-left text-sm font-medium hover:underline focus-visible:underline focus-visible:outline-none"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    actions.onOpen(candidate);
-                  }}
-                >
-                  {candidate.fullName}
-                </button>
-                {candidate.headline && <p className="text-xs text-muted-foreground">{candidate.headline}</p>}
+                <div className="min-w-0 max-w-[220px] lg:max-w-[260px] xl:max-w-[340px]">
+                  <button
+                    type="button"
+                    className="block max-w-full truncate text-left text-sm font-medium hover:underline focus-visible:underline focus-visible:outline-none"
+                    title={candidate.fullName}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      actions.onOpen(candidate);
+                    }}
+                  >
+                    {candidate.fullName}
+                  </button>
+                  {candidate.headline && (
+                    <p
+                      className="truncate text-xs text-muted-foreground"
+                      title={candidate.headline}
+                    >
+                      {candidate.headline}
+                    </p>
+                  )}
+                </div>
               </TableCell>
               <TableCell aria-live="polite">
                 <StatusBadge view={reportStatusView(candidate.status)} />
@@ -74,10 +84,14 @@ export function CandidatesTable({ candidates, newCandidateIds, ...actions }: Can
               >
                 v{candidate.templateVersion}
               </TableCell>
-              <TableCell>
+              <TableCell className="whitespace-normal">
                 <CandidateNotes candidate={candidate} isNew={newCandidateIds.includes(candidate.id)} />
               </TableCell>
-              <TableCell className="text-[13px] text-muted-foreground">{candidate.preparedByEmail}</TableCell>
+              <TableCell className="text-[13px] text-muted-foreground">
+                <span className="block max-w-[180px] truncate" title={candidate.preparedByEmail}>
+                  {candidate.preparedByEmail}
+                </span>
+              </TableCell>
               <TableCell className="pr-3" onClick={(e) => e.stopPropagation()}>
                 <CandidateActions candidate={candidate} {...actions} />
               </TableCell>
