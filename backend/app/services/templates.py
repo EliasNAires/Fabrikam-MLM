@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
@@ -14,6 +15,8 @@ from app.services.template_drafts import (
     DraftStore,
     StoredDraft,
 )
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "ActiveFieldOption",
@@ -623,7 +626,9 @@ async def _match_fields_against_active(
             },
             indent=2,
         )
-        match_raw = await ai_client.generate_structured(
+        match_raw = await _call_template_ai(
+            ai_client,
+            call_type="template_match",
             instructions=FIELD_MATCH_INSTRUCTIONS,
             input_text=match_input,
             schema=FIELD_MATCH_JSON_SCHEMA,
@@ -672,6 +677,47 @@ async def _match_fields_against_active(
     return updated, claimed_active_keys
 
 
+async def _call_template_ai(
+    ai_client: AIClient,
+    *,
+    call_type: str,
+    instructions: str,
+    input_text: str,
+    schema: dict[str, Any],
+) -> dict[str, Any]:
+    if hasattr(ai_client, "generate_structured_with_usage"):
+        result = await ai_client.generate_structured_with_usage(  # type: ignore[attr-defined]
+            instructions=instructions,
+            input_text=input_text,
+            schema=schema,
+        )
+        data = result.data
+        tokens_used = result.total_tokens
+        retry_429_attempt = result.retry_429_attempts
+    else:
+        data = await ai_client.generate_structured(
+            instructions=instructions,
+            input_text=input_text,
+            schema=schema,
+        )
+        tokens_used = None
+        retry_429_attempt = 0
+
+    logger.info(
+        "ai_call_completed",
+        extra={
+            "fields": {
+                "event": "ai_call_completed",
+                "call_type": call_type,
+                "tokens_used": tokens_used,
+                "pacer_wait_ms": 0,
+                "retry_429_attempt": retry_429_attempt,
+            }
+        },
+    )
+    return data
+
+
 async def parse_and_match_template(
     *,
     docx_bytes: bytes,
@@ -684,7 +730,9 @@ async def parse_and_match_template(
     if not outline.items:
         raise _no_fields_error(file_name)
 
-    parsed_raw = await ai_client.generate_structured(
+    parsed_raw = await _call_template_ai(
+        ai_client,
+        call_type="template_parse",
         instructions=TEMPLATE_PARSE_INSTRUCTIONS,
         input_text=outline.render_for_prompt(),
         schema=TEMPLATE_PARSE_JSON_SCHEMA,

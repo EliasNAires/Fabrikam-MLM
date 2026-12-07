@@ -228,6 +228,10 @@ az deployment group create \
 ```
 
 > **Key Vault RBAC Propagation Note:** If the very first Backend revision hits a transient 30–60 second `403 Forbidden` while Azure propagates the Backend UAMI's `Key Vault Secrets User` role, wait 60 seconds and re-run the idempotent Pass 2 `az deployment group create` command.
+>
+> **Re-running Bicep & Teardown Notes:**
+> - Always pass the currently running `backendImage` and `frontendImage` tags if you re-run `infra/main.bicep` after CI/CD rollouts so Container Apps do not revert to `:latest`.
+> - Key Vault uses a 7-day soft-delete retention window; if you delete and recreate the same Resource Group within 7 days, purge the deleted vault first (`az keyvault purge --name <kv-name> --location "$LOCATION"`).
 
 Read the remaining deployment outputs needed for GitHub Actions and smoke testing:
 

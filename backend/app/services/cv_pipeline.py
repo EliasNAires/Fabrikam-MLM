@@ -93,6 +93,50 @@ class ReplaceCvJob:
 PipelineJob = NewUploadJob | RegenerateJob | ReplaceCvJob
 
 
+def _log_classification_gate(
+    *,
+    position_id: uuid.UUID,
+    job_id: str,
+    is_cv: bool,
+    is_english: bool,
+) -> None:
+    logger.info(
+        "classification_gate",
+        extra={
+            "fields": {
+                "event": "classification_gate",
+                "position_id": str(position_id),
+                "job_id": job_id,
+                "is_cv": is_cv,
+                "is_english": is_english,
+            }
+        },
+    )
+
+
+def _log_docx_rendered(
+    *,
+    position_id: uuid.UUID,
+    job_id: str,
+    template_version_id: uuid.UUID,
+    blank_field_count: int,
+    render_ms: int,
+) -> None:
+    logger.info(
+        "docx_rendered",
+        extra={
+            "fields": {
+                "event": "docx_rendered",
+                "position_id": str(position_id),
+                "job_id": job_id,
+                "template_version_id": str(template_version_id),
+                "blank_field_count": blank_field_count,
+                "render_ms": render_ms,
+            }
+        },
+    )
+
+
 class CvPipeline:
     """Single-instance asyncio.Queue worker pool for CV extraction and .docx rendering."""
 
@@ -251,17 +295,11 @@ class CvPipeline:
                     on_wait=emit_waiting,
                     on_resume=lambda: emit_stage("validating"),
                 )
-                logger.info(
-                    "classification_gate",
-                    extra={
-                        "fields": {
-                            "event": "classification_gate",
-                            "position_id": str(job.position_id),
-                            "job_id": job.job_id,
-                            "is_cv": classification.is_cv,
-                            "is_english": classification.is_english,
-                        }
-                    },
+                _log_classification_gate(
+                    position_id=job.position_id,
+                    job_id=job.job_id,
+                    is_cv=classification.is_cv,
+                    is_english=classification.is_english,
                 )
                 logger.info(
                     "cv_stage_done position_id=%s job_id=%s stage=validating "
@@ -313,18 +351,12 @@ class CvPipeline:
                 prepared_by_email=job.uploader_email,
                 generated_at=now,
             )
-            logger.info(
-                "docx_rendered",
-                extra={
-                    "fields": {
-                        "event": "docx_rendered",
-                        "position_id": str(job.position_id),
-                        "job_id": job.job_id,
-                        "template_version_id": str(template.id),
-                        "blank_field_count": len(rendered.blank_fields),
-                        "render_ms": int((time.monotonic() - t_render) * 1000),
-                    }
-                },
+            _log_docx_rendered(
+                position_id=job.position_id,
+                job_id=job.job_id,
+                template_version_id=template.id,
+                blank_field_count=len(rendered.blank_fields),
+                render_ms=int((time.monotonic() - t_render) * 1000),
             )
             full_name = _normalize_full_name(extracted.get("full_name"))
             candidate_id = uuid.uuid4()
@@ -490,17 +522,11 @@ class CvPipeline:
                     on_wait=emit_waiting,
                     on_resume=emit_validating,
                 )
-                logger.info(
-                    "classification_gate",
-                    extra={
-                        "fields": {
-                            "event": "classification_gate",
-                            "position_id": str(position_id),
-                            "job_id": job_id,
-                            "is_cv": classification.is_cv,
-                            "is_english": classification.is_english,
-                        }
-                    },
+                _log_classification_gate(
+                    position_id=position_id,
+                    job_id=job_id,
+                    is_cv=classification.is_cv,
+                    is_english=classification.is_english,
                 )
                 if not classification.is_cv or not classification.is_english:
                     reason = "not_cv" if not classification.is_cv else "not_english"
@@ -548,18 +574,12 @@ class CvPipeline:
                 prepared_by_email=requested_by_email,
                 generated_at=now,
             )
-            logger.info(
-                "docx_rendered",
-                extra={
-                    "fields": {
-                        "event": "docx_rendered",
-                        "position_id": str(position_id),
-                        "job_id": job_id,
-                        "template_version_id": str(template.id),
-                        "blank_field_count": len(rendered.blank_fields),
-                        "render_ms": int((time.monotonic() - t_render) * 1000),
-                    }
-                },
+            _log_docx_rendered(
+                position_id=position_id,
+                job_id=job_id,
+                template_version_id=template.id,
+                blank_field_count=len(rendered.blank_fields),
+                render_ms=int((time.monotonic() - t_render) * 1000),
             )
             full_name = _normalize_full_name(extracted.get("full_name"))
 

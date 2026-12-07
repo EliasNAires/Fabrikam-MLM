@@ -525,29 +525,6 @@ resource frontendApp 'Microsoft.App/containerApps@2024-03-01' = if (deployContai
               value: '3000'
             }
           ]
-          probes: [
-            {
-              type: 'Startup'
-              httpGet: {
-                path: '/api/health'
-                port: 3000
-              }
-              initialDelaySeconds: 5
-              periodSeconds: 5
-              failureThreshold: 12
-              timeoutSeconds: 5
-            }
-            {
-              type: 'Liveness'
-              httpGet: {
-                path: '/api/health'
-                port: 3000
-              }
-              periodSeconds: 30
-              failureThreshold: 3
-              timeoutSeconds: 5
-            }
-          ]
         }
       ]
     }

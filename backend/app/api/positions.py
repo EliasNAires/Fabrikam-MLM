@@ -87,8 +87,8 @@ class PositionDetailResponse(PositionSummaryResponse):
 def delete_blob_prefix_dependency(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> BlobPrefixDeleter:
-    async def _delete(prefix: str) -> None:
-        await delete_blobs_by_prefix(settings, prefix)
+    async def _delete(prefix: str) -> int:
+        return await delete_blobs_by_prefix(settings, prefix)
 
     return _delete
 
@@ -277,6 +277,7 @@ async def delete_position(
     position = await db.get(Position, position_id)
     if position is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Position not found.")
+    actor_role = manager.role
 
     deleted_candidates = int(
         (
@@ -317,7 +318,7 @@ async def delete_position(
             "fields": {
                 "event": "position_deleted",
                 "position_id": str(position_id),
-                "actor_role": manager.role,
+                "actor_role": actor_role,
                 "deleted_candidates": deleted_candidates,
                 "deleted_reports": deleted_reports,
                 "deleted_blobs": deleted_blobs,

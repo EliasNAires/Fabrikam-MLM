@@ -17,6 +17,20 @@ jobs:
   backend-ci:
     name: Backend CI (Ruff + Pytest)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: fabrikam
+          POSTGRES_PASSWORD: fabrikam_dev
+          POSTGRES_DB: fabrikam
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U fabrikam -d fabrikam"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     env:
       DATABASE_URL: postgresql+asyncpg://fabrikam:fabrikam_dev@localhost:5432/fabrikam
       AZURE_STORAGE_CONNECTION_STRING: UseDevelopmentStorage=true
@@ -89,7 +103,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: Detect changed application paths
         id: changes
@@ -162,11 +176,45 @@ jobs:
             --resource-group "$RESOURCE_GROUP" \
             --image "$IMAGE"
 
-      - name: Post-deploy health verification
+      - name: Post-deploy revision & health verification
         if: steps.changes.outputs.backend == 'true' || steps.changes.outputs.frontend == 'true'
         env:
+          ACR_NAME: ${{ vars.AZURE_ACR_NAME }}
+          RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          BACKEND_APP_NAME: ${{ vars.AZURE_BACKEND_APP_NAME }}
+          FRONTEND_APP_NAME: ${{ vars.AZURE_FRONTEND_APP_NAME }}
+          BACKEND_CHANGED: ${{ steps.changes.outputs.backend }}
+          FRONTEND_CHANGED: ${{ steps.changes.outputs.frontend }}
+          IMAGE_TAG: ${{ github.sha }}
           FRONTEND_FQDN: ${{ vars.AZURE_FRONTEND_FQDN }}
         run: |
+          verify_ready_image() {
+            local app_name="$1"
+            local expected_image="$2"
+            local ready_rev ready_image
+            ready_rev=$(az containerapp show \
+              --name "$app_name" \
+              --resource-group "$RESOURCE_GROUP" \
+              --query "properties.latestReadyRevisionName" -o tsv)
+            ready_image=$(az containerapp revision show \
+              --name "$app_name" \
+              --resource-group "$RESOURCE_GROUP" \
+              --revision "$ready_rev" \
+              --query "properties.template.containers[0].image" -o tsv)
+            echo "${app_name}: latestReadyRevision=${ready_rev} image=${ready_image}"
+            if [ "$ready_image" != "$expected_image" ]; then
+              echo "ERROR: ${app_name} ready revision image (${ready_image}) != expected (${expected_image})"
+              exit 1
+            fi
+          }
+
+          if [ "$BACKEND_CHANGED" = "true" ]; then
+            verify_ready_image "$BACKEND_APP_NAME" "${ACR_NAME}.azurecr.io/backend:${IMAGE_TAG}"
+          fi
+          if [ "$FRONTEND_CHANGED" = "true" ]; then
+            verify_ready_image "$FRONTEND_APP_NAME" "${ACR_NAME}.azurecr.io/frontend:${IMAGE_TAG}"
+          fi
+
           HEALTH_URL="https://${FRONTEND_FQDN}/api/health"
           for attempt in $(seq 1 12); do
             STATUS=$(curl -sS -o /tmp/health.json -w "%{http_code}" "$HEALTH_URL" || echo "000")

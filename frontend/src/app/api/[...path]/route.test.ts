@@ -113,4 +113,19 @@ describe("Runtime /api/[...path] proxy", () => {
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ detail: "Backend service unavailable." });
   });
+
+  it("rewrites internal backend redirect Location headers to same-origin relative paths", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(null, {
+        status: 307,
+        headers: { Location: "http://backend.internal:8000/api/positions/?limit=10" },
+      }),
+    );
+
+    const req = new Request("http://localhost:3000/api/positions");
+    const res = await GET(req, { params: Promise.resolve({ path: ["positions"] }) });
+
+    expect(res.status).toBe(307);
+    expect(res.headers.get("location")).toBe("/api/positions/?limit=10");
+  });
 });

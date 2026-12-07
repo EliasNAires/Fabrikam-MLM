@@ -82,15 +82,21 @@ def test_configure_telemetry_gates_on_applicationinsights_connection_string(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
+    instrumented_apps: list[object] = []
 
     def _fake_configure_azure_monitor(*, connection_string: str, **_kwargs: Any) -> None:
         calls.append(connection_string)
 
+    def _fake_instrument_app(target_app: object) -> None:
+        instrumented_apps.append(target_app)
+
+    monkeypatch.setattr(observability, "_telemetry_configured", False)
     monkeypatch.setattr(
         observability,
         "_load_configure_azure_monitor",
         lambda: _fake_configure_azure_monitor,
     )
+    monkeypatch.setattr(observability, "_instrument_fastapi_app", _fake_instrument_app)
 
     settings_unset = Settings(
         _env_file=None,
@@ -98,6 +104,7 @@ def test_configure_telemetry_gates_on_applicationinsights_connection_string(
     )  # type: ignore[arg-type]
     assert observability.configure_telemetry(app, settings_unset) is False
     assert calls == []
+    assert instrumented_apps == []
 
     conn = (
         "InstrumentationKey=00000000-0000-0000-0000-000000000000;"
@@ -108,7 +115,10 @@ def test_configure_telemetry_gates_on_applicationinsights_connection_string(
         **_base_env(APPLICATIONINSIGHTS_CONNECTION_STRING=conn),
     )  # type: ignore[arg-type]
     assert observability.configure_telemetry(app, settings_set) is True
+    # Subsequent call is an idempotent no-op
+    assert observability.configure_telemetry(app, settings_set) is True
     assert calls == [conn]
+    assert instrumented_apps == [app]
 
 
 async def test_http_request_middleware_logs_json_skips_health_and_omits_secrets(
@@ -519,3 +529,24 @@ async def test_domain_checkpoint_auth_and_delete_audits_emit_metadata_and_omit_p
     assert pos_del["deleted_candidates"] == 1
     assert pos_del["deleted_reports"] == 1
     assert pos_del["deleted_blobs"] == 2
+
+
+async def test_default_delete_prefix_dependencies_return_deleted_blob_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.api import candidates as candidates_api
+    from app.api import positions as positions_api
+
+    async def _fake_delete_prefix(_settings: Settings, _prefix: str) -> int:
+        return 4
+
+    monkeypatch.setattr(candidates_api, "delete_blobs_by_prefix", _fake_delete_prefix)
+    monkeypatch.setattr(positions_api, "delete_blobs_by_prefix", _fake_delete_prefix)
+
+    settings = Settings(_env_file=None, **_base_env())  # type: ignore[arg-type]
+    pos_deleter = positions_api.delete_blob_prefix_dependency(settings)
+    cand_ops = candidates_api._make_default_blob_ops(settings)
+    assert cand_ops.delete_prefix is not None
+
+    assert await pos_deleter("positions/1/") == 4
+    assert await cand_ops.delete_prefix("positions/1/cvs/2/") == 4

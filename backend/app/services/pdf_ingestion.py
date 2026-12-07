@@ -81,6 +81,27 @@ def validate_pdf_bytes(pdf_bytes: bytes, file_name: str) -> int:
         doc.close()
 
 
+def _log_pdf_ingested(
+    *,
+    job_id: str | None,
+    page_count: int,
+    char_count: int,
+    vision_fallback: bool,
+) -> None:
+    logger.info(
+        "pdf_ingested",
+        extra={
+            "fields": {
+                "event": "pdf_ingested",
+                "job_id": job_id or "unknown",
+                "page_count": page_count,
+                "char_count": char_count,
+                "vision_fallback": vision_fallback,
+            }
+        },
+    )
+
+
 def extract_pdf_payload(
     pdf_bytes: bytes,
     file_name: str,
@@ -95,17 +116,11 @@ def extract_pdf_payload(
         combined_text = "\n\n".join(part.strip() for part in pages_text if part.strip()).strip()
 
         if len(combined_text) >= MIN_TEXT_CHARS:
-            logger.info(
-                "pdf_ingested",
-                extra={
-                    "fields": {
-                        "event": "pdf_ingested",
-                        "job_id": job_id or "unknown",
-                        "page_count": page_count,
-                        "char_count": len(combined_text),
-                        "vision_fallback": False,
-                    }
-                },
+            _log_pdf_ingested(
+                job_id=job_id,
+                page_count=page_count,
+                char_count=len(combined_text),
+                vision_fallback=False,
             )
             return PdfPayload(
                 file_name=file_name,
@@ -132,17 +147,11 @@ def extract_pdf_payload(
             pix = page.get_pixmap(dpi=VISION_DPI)
             images.append(bytes(pix.tobytes("png")))
 
-        logger.info(
-            "pdf_ingested",
-            extra={
-                "fields": {
-                    "event": "pdf_ingested",
-                    "job_id": job_id or "unknown",
-                    "page_count": page_count,
-                    "char_count": len(combined_text),
-                    "vision_fallback": True,
-                }
-            },
+        _log_pdf_ingested(
+            job_id=job_id,
+            page_count=page_count,
+            char_count=len(combined_text),
+            vision_fallback=True,
         )
         return PdfPayload(
             file_name=file_name,

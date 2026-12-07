@@ -11,6 +11,7 @@ from app.adapters.db import get_db_session
 from app.api.deps import get_current_user
 from app.config import Settings, get_settings
 from app.models import User
+from app.observability import log_auth_denied
 from app.services.auth import (
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
@@ -65,17 +66,12 @@ async def login(
     email = normalize_email(payload.email)
     user = await db.scalar(select(User).where(User.email == email))
     if user is None or not verify_password(payload.password, user.password_hash):
-        logger.warning(
-            "auth_denied",
-            extra={
-                "fields": {
-                    "event": "auth_denied",
-                    "status_code": 401,
-                    "method": request.method,
-                    "path": request.url.path,
-                    "reason": "invalid_credentials",
-                }
-            },
+        log_auth_denied(
+            logger,
+            status_code=401,
+            method=request.method,
+            path=request.url.path,
+            reason="invalid_credentials",
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

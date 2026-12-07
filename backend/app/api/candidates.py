@@ -63,8 +63,8 @@ def _make_default_blob_ops(settings: Settings) -> BlobOps:
     async def _delete(path: str) -> None:
         await delete_blob(settings, path)
 
-    async def _delete_prefix(prefix: str) -> None:
-        await delete_blobs_by_prefix(settings, prefix)
+    async def _delete_prefix(prefix: str) -> int:
+        return await delete_blobs_by_prefix(settings, prefix)
 
     return BlobOps(
         upload=_upload,
@@ -497,6 +497,7 @@ async def delete_candidate(
     blob_ops: Annotated[BlobOps, Depends(get_blob_ops_dependency)],
 ) -> Response:
     candidate = await _require_candidate_with_report(db, position_id, candidate_id)
+    actor_role = manager.role
     cv_path = candidate.cv_file_path
     docx_path = candidate.report.docx_file_path if candidate.report else None
     deleted_reports = 1 if candidate.report is not None else 0
@@ -548,7 +549,7 @@ async def delete_candidate(
                 "event": "candidate_deleted",
                 "position_id": str(position_id),
                 "candidate_id": str(candidate_id),
-                "actor_role": manager.role,
+                "actor_role": actor_role,
                 "deleted_candidates": 1,
                 "deleted_reports": deleted_reports,
                 "deleted_blobs": deleted_blobs,

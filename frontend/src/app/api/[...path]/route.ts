@@ -72,9 +72,16 @@ async function proxyToBackend(request: Request, context: RouteContext): Promise<
 
   const responseHeaders = new Headers();
   upstream.headers.forEach((value, key) => {
-    if (!RESPONSE_HOP_BY_HOP_HEADERS.has(key.toLowerCase())) {
-      responseHeaders.append(key, value);
+    const lower = key.toLowerCase();
+    if (RESPONSE_HOP_BY_HOP_HEADERS.has(lower)) {
+      return;
     }
+    if (lower === "location" && value.startsWith(backendUrl)) {
+      const relativeLocation = value.slice(backendUrl.length) || "/";
+      responseHeaders.append(key, relativeLocation);
+      return;
+    }
+    responseHeaders.append(key, value);
   });
 
   const getSetCookie = (upstream.headers as Headers & { getSetCookie?: () => string[] })

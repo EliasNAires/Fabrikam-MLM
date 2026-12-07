@@ -17,7 +17,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-RUN npm run build
+RUN mkdir -p /app/public && npm run build
 
 
 FROM node:22-slim AS runner

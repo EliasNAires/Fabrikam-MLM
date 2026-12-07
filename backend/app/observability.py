@@ -88,17 +88,48 @@ def _load_configure_azure_monitor() -> Callable[..., Any]:
     return configure_azure_monitor
 
 
+def _instrument_fastapi_app(app: FastAPI) -> None:
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+    FastAPIInstrumentor.instrument_app(app)
+
+
 def configure_telemetry(app: FastAPI, settings: Settings) -> bool:
     """Wire Azure Monitor OpenTelemetry when APPLICATIONINSIGHTS_CONNECTION_STRING is set."""
     global _telemetry_configured
     conn_str = settings.applicationinsights_connection_string.strip()
     if not conn_str:
         return False
+    if _telemetry_configured:
+        return True
 
     configure_azure_monitor = _load_configure_azure_monitor()
     configure_azure_monitor(connection_string=conn_str)
+    _instrument_fastapi_app(app)
     _telemetry_configured = True
     return True
+
+
+def log_auth_denied(
+    target_logger: logging.Logger,
+    *,
+    status_code: int,
+    method: str,
+    path: str,
+    reason: str,
+    user_role: str | None = None,
+) -> None:
+    """Emit a PII-free structured auth failure audit event (401/403)."""
+    fields: dict[str, Any] = {
+        "event": "auth_denied",
+        "status_code": status_code,
+        "method": method,
+        "path": path,
+        "reason": reason,
+    }
+    if user_role is not None:
+        fields["user_role"] = user_role
+    target_logger.warning("auth_denied", extra={"fields": fields})
 
 
 def _sanitize_request_id(raw_value: str | None) -> str:

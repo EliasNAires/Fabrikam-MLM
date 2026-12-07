@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.db import get_db_session
 from app.config import Settings, get_settings
 from app.models import User
+from app.observability import log_auth_denied
 from app.services.auth import (
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
@@ -28,17 +29,12 @@ async def get_current_user(
 ) -> User:
     token = request.cookies.get(SESSION_COOKIE_NAME)
     if not token:
-        logger.warning(
-            "auth_denied",
-            extra={
-                "fields": {
-                    "event": "auth_denied",
-                    "status_code": 401,
-                    "method": request.method,
-                    "path": request.url.path,
-                    "reason": "missing_session_cookie",
-                }
-            },
+        log_auth_denied(
+            logger,
+            status_code=401,
+            method=request.method,
+            path=request.url.path,
+            reason="missing_session_cookie",
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -47,17 +43,12 @@ async def get_current_user(
 
     user_id = verify_session_token(token, secret=settings.session_secret)
     if user_id is None:
-        logger.warning(
-            "auth_denied",
-            extra={
-                "fields": {
-                    "event": "auth_denied",
-                    "status_code": 401,
-                    "method": request.method,
-                    "path": request.url.path,
-                    "reason": "invalid_session",
-                }
-            },
+        log_auth_denied(
+            logger,
+            status_code=401,
+            method=request.method,
+            path=request.url.path,
+            reason="invalid_session",
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -66,17 +57,12 @@ async def get_current_user(
 
     user = await db.get(User, user_id)
     if user is None:
-        logger.warning(
-            "auth_denied",
-            extra={
-                "fields": {
-                    "event": "auth_denied",
-                    "status_code": 401,
-                    "method": request.method,
-                    "path": request.url.path,
-                    "reason": "unknown_user",
-                }
-            },
+        log_auth_denied(
+            logger,
+            status_code=401,
+            method=request.method,
+            path=request.url.path,
+            reason="unknown_user",
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -115,18 +101,13 @@ async def require_manager(
     user: Annotated[User, Depends(get_current_user)],
 ) -> User:
     if user.role != "manager":
-        logger.warning(
-            "auth_denied",
-            extra={
-                "fields": {
-                    "event": "auth_denied",
-                    "status_code": 403,
-                    "method": request.method,
-                    "path": request.url.path,
-                    "user_role": user.role,
-                    "reason": "manager_role_required",
-                }
-            },
+        log_auth_denied(
+            logger,
+            status_code=403,
+            method=request.method,
+            path=request.url.path,
+            user_role=user.role,
+            reason="manager_role_required",
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
