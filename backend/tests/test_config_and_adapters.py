@@ -36,7 +36,19 @@ def _base_env(**overrides: str) -> dict[str, str]:
     return env
 
 
-def test_settings_fails_fast_when_required_vars_missing() -> None:
+def test_settings_fails_fast_when_required_vars_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in (
+        "DATABASE_URL",
+        "SESSION_SECRET",
+        "AZURE_STORAGE_CONNECTION_STRING",
+        "AZURE_STORAGE_ACCOUNT_URL",
+        "MOCK_AI",
+        "AZURE_OPENAI_ENDPOINT",
+        "AZURE_OPENAI_API_KEY",
+    ):
+        monkeypatch.delenv(key, raising=False)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
 
