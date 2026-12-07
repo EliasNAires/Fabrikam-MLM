@@ -2,9 +2,26 @@ import re
 import unicodedata
 import zipfile
 from io import BytesIO
+from pathlib import PurePosixPath
+from urllib.parse import quote
 
 _UNSAFE_CHARS_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 _WHITESPACE_RE = re.compile(r"\s+")
+_ASCII_FALLBACK_TRANSLATIONS = str.maketrans(
+    {
+        "Ł": "L",
+        "ł": "l",
+        "Ø": "O",
+        "ø": "o",
+        "Đ": "D",
+        "đ": "d",
+        "ß": "ss",
+        "Æ": "AE",
+        "æ": "ae",
+        "Œ": "OE",
+        "œ": "oe",
+    }
+)
 
 
 def sanitize_filename_stem(name: str, fallback: str = "Candidate") -> str:
@@ -20,6 +37,28 @@ def sanitize_filename_stem(name: str, fallback: str = "Candidate") -> str:
 
 def safe_docx_filename(full_name: str) -> str:
     return f"{sanitize_filename_stem(full_name)}.docx"
+
+
+def _ascii_fallback_filename(filename: str, fallback_stem: str = "report") -> str:
+    path = PurePosixPath(filename)
+    stem = path.stem.translate(_ASCII_FALLBACK_TRANSLATIONS)
+    decomposed = unicodedata.normalize("NFKD", stem)
+    ascii_only = decomposed.encode("ascii", "ignore").decode("ascii")
+    safe_stem = sanitize_filename_stem(ascii_only, fallback=fallback_stem)
+    suffix = path.suffix.encode("ascii", "ignore").decode("ascii")
+    return f"{safe_stem}{suffix}"
+
+
+def content_disposition_attachment(filename: str) -> str:
+    """Return an RFC 6266 / RFC 5987 Content-Disposition header safe for HTTP/1.1."""
+    clean_name = _UNSAFE_CHARS_RE.sub("_", filename).replace('"', "_")
+    try:
+        clean_name.encode("ascii")
+    except UnicodeEncodeError:
+        ascii_fallback = _ascii_fallback_filename(clean_name)
+        encoded = quote(clean_name, safe="._-")
+        return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
+    return f'attachment; filename="{clean_name}"'
 
 
 def build_reports_zip(entries: list[tuple[str, bytes]]) -> bytes:

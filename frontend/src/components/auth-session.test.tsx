@@ -65,6 +65,21 @@ describe("LoginPage", () => {
     await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/"));
     expect(signInSpy).toHaveBeenCalledTimes(2);
   });
+
+  it("shows an inline error when sign-in fails with a network or server error", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(data, "signIn").mockRejectedValueOnce(new Error("Service unavailable"));
+
+    render(<LoginPage />);
+
+    await user.type(screen.getByLabelText("Email"), "clara.whitfield@fabrikam.example");
+    await user.type(screen.getByLabelText("Password"), "fabrikam-dev");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Service unavailable");
+    expect(replaceMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  });
 });
 
 describe("SessionProvider", () => {

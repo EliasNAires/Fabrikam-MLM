@@ -727,3 +727,227 @@ async def test_batch_snapshots_active_template_even_if_new_template_activates_mi
     assert len(detail["candidates"]) == 1
     assert detail["candidates"][0]["template_version"] == 1
 
+
+async def test_downloads_handle_non_latin1_headers_ready_filtering_and_missing_blobs(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos = pipeline_env["position"]
+    pos.job_title = "Country Manager"
+    pos.hiring_company = "Łódź Energy"
+    tpl = pipeline_env["template"]
+    clara = pipeline_env["users"][CONSULTANT_EMAIL]
+    blobs: dict[str, bytes] = pipeline_env["blobs"]
+
+    # Empty position zip returns 404
+    empty_zip = await api_client.get(f"/api/positions/{pos.id}/reports.zip")
+    assert empty_zip.status_code == 404
+
+    ready_cand = Candidate(
+        position_id=pos.id,
+        full_name="Łukasz Nowak",
+        cv_file_path=f"positions/{pos.id}/cvs/lukasz.pdf",
+    )
+    busy_cand = Candidate(
+        position_id=pos.id,
+        full_name="Busy Candidate",
+        cv_file_path=f"positions/{pos.id}/cvs/busy.pdf",
+    )
+    db_session.add_all([ready_cand, busy_cand])
+    await db_session.flush()
+
+    ready_docx_path = f"positions/{pos.id}/reports/{ready_cand.id}/Lukasz_Nowak.docx"
+    busy_docx_path = f"positions/{pos.id}/reports/{busy_cand.id}/Busy_Candidate.docx"
+    blobs[ready_docx_path] = b"PK-ready-docx"
+    blobs[busy_docx_path] = b"PK-busy-docx"
+
+    db_session.add_all(
+        [
+            Report(
+                candidate_id=ready_cand.id,
+                template_id=tpl.id,
+                generated_by=clara.id,
+                status="ready",
+                extracted_data={},
+                blank_fields=[],
+                docx_file_path=ready_docx_path,
+            ),
+            Report(
+                candidate_id=busy_cand.id,
+                template_id=tpl.id,
+                generated_by=clara.id,
+                status="extracting",
+                extracted_data={},
+                blank_fields=[],
+                docx_file_path=busy_docx_path,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # Individual .docx download succeeds with RFC 5987 header for non-Latin-1 name
+    dl = await api_client.get(f"/api/positions/{pos.id}/candidates/{ready_cand.id}/report")
+    assert dl.status_code == 200
+    assert dl.content == b"PK-ready-docx"
+    disposition = dl.headers["content-disposition"]
+    assert 'filename="Lukasz_Nowak.docx"' in disposition
+    assert "filename*=UTF-8''%C5%81ukasz_Nowak.docx" in disposition
+
+    # Batch .zip includes only ready reports and encodes non-Latin-1 position name safely
+    zip_resp = await api_client.get(f"/api/positions/{pos.id}/reports.zip")
+    assert zip_resp.status_code == 200
+    zip_disposition = zip_resp.headers["content-disposition"]
+    assert 'filename="Country_Manager_Lodz_Energy_reports.zip"' in zip_disposition
+    assert "filename*=UTF-8''" in zip_disposition
+    with zipfile.ZipFile(BytesIO(zip_resp.content)) as zf:
+        assert zf.namelist() == ["Łukasz_Nowak.docx"]
+        assert zf.read("Łukasz_Nowak.docx") == b"PK-ready-docx"
+
+    # Missing blob returns 404 cleanly for both single and batch downloads
+    blobs.pop(ready_docx_path)
+    assert (
+        await api_client.get(f"/api/positions/{pos.id}/candidates/{ready_cand.id}/report")
+    ).status_code == 404
+    assert (await api_client.get(f"/api/positions/{pos.id}/reports.zip")).status_code == 404
+
+
+async def test_subset_bulk_regen_refreshes_prepared_by_cv_replace_errors_and_position_scoping(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+    pipeline: CvPipeline = pipeline_env["pipeline"]
+    blobs: dict[str, bytes] = pipeline_env["blobs"]
+
+    # Create two candidates as Clara
+    cv_a = _make_pdf(
+        "Nora Lind\n"
+        "Chief Technology Officer at Fjord Grid\n"
+        "Email: nora@example.test\n"
+        "Mobile: +46 70 111 0001\n"
+        "Experience: Led engineering across Nordic energy infrastructure for 11 years."
+    )
+    cv_b = _make_pdf(
+        "Erik Holm\n"
+        "VP Operations at North Sea Logistics\n"
+        "Email: erik@example.test\n"
+        "Mobile: +46 70 111 0002\n"
+        "Experience: Directed port operations and supply chain transformation for 13 years."
+    )
+    upload = await api_client.post(
+        f"/api/positions/{pos_id}/candidates/upload",
+        files=[
+            ("files", ("nora.pdf", cv_a, "application/pdf")),
+            ("files", ("erik.pdf", cv_b, "application/pdf")),
+        ],
+        data={"client_ids": ["n1", "e1"]},
+    )
+    assert upload.status_code == 202
+    await pipeline.wait_idle()
+
+    detail = (await api_client.get(f"/api/positions/{pos_id}")).json()
+    by_name = {c["full_name"]: c for c in detail["candidates"]}
+    nora_id = by_name["Nora Lind"]["id"]
+    erik_id = by_name["Erik Holm"]["id"]
+
+    # Cross-position isolation: another position_id returns 404 across candidate actions
+    wrong_pos_id = uuid.uuid4()
+    assert (
+        await api_client.get(f"/api/positions/{wrong_pos_id}/candidates/{nora_id}/report")
+    ).status_code == 404
+    assert (
+        await api_client.post(f"/api/positions/{wrong_pos_id}/candidates/{nora_id}/regenerate")
+    ).status_code == 404
+    assert (
+        await api_client.post(
+            f"/api/positions/{wrong_pos_id}/candidates/{nora_id}/cv",
+            files={"file": ("nora.pdf", cv_a, "application/pdf")},
+        )
+    ).status_code == 404
+
+    # Second consultant runs explicit candidate_ids subset bulk regen -> only Nora refreshes
+    await _login(api_client, SECOND_CONSULTANT_EMAIL)
+    bulk = await api_client.post(
+        f"/api/positions/{pos_id}/regenerate",
+        json={"candidate_ids": [nora_id]},
+    )
+    assert bulk.status_code == 202
+    assert bulk.json() == {"queued_ids": [nora_id], "skipped_ids": []}
+    await pipeline.wait_idle()
+
+    after_subset = (await api_client.get(f"/api/positions/{pos_id}")).json()
+    by_id = {c["id"]: c for c in after_subset["candidates"]}
+    assert by_id[nora_id]["prepared_by_email"] == SECOND_CONSULTANT_EMAIL
+    assert by_id[erik_id]["prepared_by_email"] == CONSULTANT_EMAIL
+    nora_doc = Document(
+        BytesIO(
+            (await api_client.get(f"/api/positions/{pos_id}/candidates/{nora_id}/report")).content
+        )
+    )
+    assert SECOND_CONSULTANT_EMAIL in "\n".join(p.text for p in nora_doc.paragraphs)
+
+    # CV replacement rejects invalid PDF (400) and busy report (409)
+    bad_cv = await api_client.post(
+        f"/api/positions/{pos_id}/candidates/{nora_id}/cv",
+        files={"file": ("broken.pdf", b"not-a-pdf", "application/pdf")},
+    )
+    assert bad_cv.status_code == 400
+
+    nora_obj = await db_session.get(Candidate, uuid.UUID(nora_id))
+    assert nora_obj is not None and nora_obj.report is not None
+    nora_orig_cv = nora_obj.cv_file_path
+    nora_orig_docx = nora_obj.report.docx_file_path
+    nora_orig_docx_bytes = blobs[nora_orig_docx]
+    nora_obj.report.status = "extracting"
+    await db_session.commit()
+
+    busy_cv = await api_client.post(
+        f"/api/positions/{pos_id}/candidates/{nora_id}/cv",
+        files={"file": ("nora_new.pdf", cv_a, "application/pdf")},
+    )
+    assert busy_cv.status_code == 409
+
+    # Failed CV replacement preserves prior CV & .docx blobs intact
+    nora_obj.report.status = "ready"
+    await db_session.commit()
+
+    async def _failing_ai(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("AI outage during CV replace")
+
+    orig_ai = pipeline_env["ai_client"].generate_structured_with_usage
+    pipeline_env["ai_client"].generate_structured_with_usage = _failing_ai  # type: ignore[method-assign]
+    try:
+        failed_replace = await api_client.post(
+            f"/api/positions/{pos_id}/candidates/{nora_id}/cv",
+            files={"file": ("nora_2026.pdf", cv_a, "application/pdf")},
+        )
+        assert failed_replace.status_code == 202
+        await pipeline.wait_idle()
+    finally:
+        pipeline_env["ai_client"].generate_structured_with_usage = orig_ai  # type: ignore[method-assign]
+
+    await db_session.refresh(nora_obj)
+    assert nora_obj.cv_file_path == nora_orig_cv
+    assert nora_orig_cv in blobs
+    assert blobs[nora_orig_docx] == nora_orig_docx_bytes
+
+    # Manager deleting Nora returns 404 on wrong position, deletes only Nora on right position
+    await _login(api_client, MANAGER_EMAIL)
+    assert (
+        await api_client.delete(f"/api/positions/{wrong_pos_id}/candidates/{nora_id}")
+    ).status_code == 404
+    assert (
+        await api_client.delete(f"/api/positions/{pos_id}/candidates/{nora_id}")
+    ).status_code == 204
+    remaining = (await api_client.get(f"/api/positions/{pos_id}")).json()
+    assert [c["id"] for c in remaining["candidates"]] == [erik_id]
+    assert (
+        await api_client.get(f"/api/positions/{pos_id}/candidates/{erik_id}/report")
+    ).status_code == 200
+
+
+

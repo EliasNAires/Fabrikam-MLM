@@ -80,7 +80,11 @@ export function CandidatesTable({ candidates, newCandidateIds, ...actions }: Can
                 <StatusBadge view={reportStatusView(candidate.status)} />
               </TableCell>
               <TableCell
-                className={cn(candidate.templateVersion < actions.activeTemplateVersion && "text-muted-foreground")}
+                className={cn(
+                  actions.activeTemplateVersion > 0 &&
+                    candidate.templateVersion !== actions.activeTemplateVersion &&
+                    "text-muted-foreground",
+                )}
               >
                 v{candidate.templateVersion}
               </TableCell>
@@ -139,10 +143,10 @@ export function CandidateActions({
   onDelete,
 }: Omit<CandidatesTableProps, "candidates" | "newCandidateIds"> & { candidate: CandidateRow }) {
   const busy = isReportBusy(candidate.status);
-  const olderTemplate = candidate.templateVersion < activeTemplateVersion;
+  const differsFromActive = activeTemplateVersion > 0 && candidate.templateVersion !== activeTemplateVersion;
   return (
     <div className="flex items-center justify-end gap-1.5">
-      {(olderTemplate || candidate.status === "failed") && !busy && (
+      {(differsFromActive || candidate.status === "failed") && !busy && (
         <Button variant="outline" size="sm" onClick={() => onRegenerate(candidate)}>
           <RefreshCw strokeWidth={1.8} />
           {candidate.status === "failed" ? "Retry" : "Regenerate"}

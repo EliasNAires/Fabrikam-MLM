@@ -120,7 +120,7 @@ def _to_summary(position: Position) -> PositionSummaryResponse:
 
 def _to_candidate_rows(candidates: list[Candidate]) -> list[CandidateRowResponse]:
     with_reports = [c for c in candidates if c.report is not None]
-    normalized_names = {c.id: c.full_name.strip().lower() for c in with_reports}
+    normalized_names = {c.id: " ".join(c.full_name.split()).lower() for c in with_reports}
 
     rows: list[CandidateRowResponse] = []
     for candidate in with_reports:

@@ -31,7 +31,12 @@ from app.services.events import (
 )
 from app.services.pdf_ingestion import MAX_BATCH_FILES, PdfIngestionError, validate_pdf_bytes
 from app.services.token_bucket import SlidingWindowTokenBucket
-from app.services.zip_export import build_reports_zip, safe_docx_filename, sanitize_filename_stem
+from app.services.zip_export import (
+    build_reports_zip,
+    content_disposition_attachment,
+    safe_docx_filename,
+    sanitize_filename_stem,
+)
 
 router = APIRouter(prefix="/api/positions/{position_id}", tags=["candidates"])
 
@@ -514,7 +519,7 @@ async def download_candidate_report(
     return Response(
         content=docx_bytes,
         media_type=DOCX_CONTENT_TYPE,
-        headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
+        headers={"Content-Disposition": content_disposition_attachment(file_name)},
     )
 
 
@@ -545,7 +550,13 @@ async def download_position_reports_zip(
     entries: list[tuple[str, bytes]] = []
     for candidate in ready_candidates:
         assert candidate.report is not None
-        docx_bytes = await blob_ops.download(candidate.report.docx_file_path)
+        try:
+            docx_bytes = await blob_ops.download(candidate.report.docx_file_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="One or more generated report files were not found.",
+            ) from exc
         entries.append((candidate.full_name, docx_bytes))
 
     zip_bytes = await asyncio.to_thread(build_reports_zip, entries)
@@ -553,5 +564,5 @@ async def download_position_reports_zip(
     return Response(
         content=zip_bytes,
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{zip_stem}_reports.zip"'},
+        headers={"Content-Disposition": content_disposition_attachment(f"{zip_stem}_reports.zip")},
     )

@@ -183,10 +183,22 @@ async def test_get_position_returns_detail_with_duplicates_and_active_template_v
     )
     c2 = Candidate(
         position_id=position.id,
-        full_name="james whitlock",
+        full_name="james   whitlock",
         cv_file_path=f"positions/{position.id}/cvs/c2.pdf",
     )
-    db_session.add_all([c1, c2])
+    other_position = Position(
+        created_by=daniel.id,
+        job_title="Chief Legal Officer",
+        hiring_company="Other Corp",
+    )
+    db_session.add(other_position)
+    await db_session.flush()
+    c_other = Candidate(
+        position_id=other_position.id,
+        full_name="James Whitlock",
+        cv_file_path=f"positions/{other_position.id}/cvs/c3.pdf",
+    )
+    db_session.add_all([c1, c2, c_other])
     await db_session.flush()
 
     db_session.add_all(
@@ -209,6 +221,15 @@ async def test_get_position_returns_detail_with_duplicates_and_active_template_v
                 blank_fields=[],
                 docx_file_path=f"positions/{position.id}/reports/Whitlock_James_2.docx",
             ),
+            Report(
+                candidate_id=c_other.id,
+                template_id=template.id,
+                generated_by=daniel.id,
+                status="ready",
+                extracted_data={},
+                blank_fields=[],
+                docx_file_path=f"positions/{other_position.id}/reports/Whitlock_James_3.docx",
+            ),
         ]
     )
     await db_session.commit()
@@ -227,6 +248,11 @@ async def test_get_position_returns_detail_with_duplicates_and_active_template_v
     assert by_id[str(c1.id)]["duplicate_of"] == [daniel.email]
     assert by_id[str(c2.id)]["headline"] is None
     assert by_id[str(c2.id)]["duplicate_of"] == [clara.email]
+
+    # Candidate with the same name in a separate position is not flagged as a duplicate
+    other_detail = await api_client.get(f"/api/positions/{other_position.id}")
+    assert other_detail.status_code == 200
+    assert other_detail.json()["candidates"][0]["duplicate_of"] == []
 
     missing = await api_client.get(f"/api/positions/{uuid.uuid4()}")
     assert missing.status_code == 404
@@ -298,3 +324,5 @@ async def test_delete_position_is_manager_only_and_cascades_db_and_blobs(
     assert await db_session.get(Position, position.id) is None
     assert (await db_session.scalars(select(Candidate))).all() == []
     assert (await db_session.scalars(select(Report))).all() == []
+    # Templates are never deleted when a position is deleted
+    assert await db_session.get(Template, template.id) is not None

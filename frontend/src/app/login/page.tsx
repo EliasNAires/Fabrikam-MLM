@@ -14,7 +14,7 @@ export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   return (
@@ -24,10 +24,13 @@ export default function LoginPage() {
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
+          setError(null);
           try {
             const user = await signIn(email, password);
             if (user) router.replace("/");
-            else setFailed(true);
+            else setError("Email or password is incorrect.");
+          } catch (err) {
+            setError(err instanceof Error ? err.message : "Couldn't sign in. Try again.");
           } finally {
             setBusy(false);
           }
@@ -52,17 +55,17 @@ export default function LoginPage() {
             type="password"
             autoComplete="current-password"
             required
-            aria-invalid={failed || undefined}
-            aria-describedby={failed ? "sign-in-error" : undefined}
+            aria-invalid={error !== null || undefined}
+            aria-describedby={error ? "sign-in-error" : undefined}
             value={password}
             onChange={(e) => {
               setPassword(e.target.value);
-              setFailed(false);
+              setError(null);
             }}
           />
-          {failed && (
+          {error && (
             <p id="sign-in-error" role="alert" className="text-xs text-danger">
-              Email or password is incorrect.
+              {error}
             </p>
           )}
         </div>

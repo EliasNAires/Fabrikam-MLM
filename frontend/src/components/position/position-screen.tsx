@@ -2,7 +2,7 @@
 
 import { RefreshCw, TriangleAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useReducer, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { Dropzone } from "@/components/dropzone";
@@ -40,6 +40,10 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   const { data: position, error: loadError, reload, setData: setPosition } = useResource(fetchPosition, reportError);
   const [batch, dispatch] = useReducer(batchReducer, emptyBatch);
   const [regenIds, setRegenIds] = useState<string[]>([]);
+  const candidatesRef = useRef<CandidateRow[]>([]);
+  useEffect(() => {
+    candidatesRef.current = position?.candidates ?? [];
+  }, [position?.candidates]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [deletingPosition, setDeletingPosition] = useState(false);
   const [candidateToDelete, setCandidateToDelete] = useState<CandidateRow | null>(null);
@@ -57,13 +61,22 @@ export function PositionScreen({ positionId }: { positionId: string }) {
           if (event.job.kind === "ready") reload();
           return;
         }
+        const nextCandidates = candidatesRef.current.map((c) =>
+          c.id === event.candidateId ? { ...c, status: event.status } : c,
+        );
+        candidatesRef.current = nextCandidates;
         setPosition((current) =>
           current && {
             ...current,
-            candidates: current.candidates.map((c) => (c.id === event.candidateId ? { ...c, status: event.status } : c)),
+            candidates: current.candidates.map((c) =>
+              c.id === event.candidateId ? { ...c, status: event.status } : c,
+            ),
           },
         );
-        if (event.status === "ready" || event.status === "failed") reload();
+        if (event.status === "ready" || event.status === "failed") {
+          if (!nextCandidates.some(isBusy)) setRegenIds([]);
+          reload();
+        }
       },
       { onReconnect: reload },
     );
@@ -155,7 +168,12 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   const candidates = [...position.candidates].sort(
     (a, b) => Number(newIds.includes(b.id)) - Number(newIds.includes(a.id)),
   );
-  const outdated = position.candidates.filter((c) => c.status === "ready" && c.templateVersion < position.activeTemplateVersion);
+  const outdated =
+    position.activeTemplateVersion > 0
+      ? position.candidates.filter(
+          (c) => c.status === "ready" && c.templateVersion !== position.activeTemplateVersion,
+        )
+      : [];
   const openCandidate = position.candidates.find((c) => c.id === openId) ?? null;
   const isEmpty = position.candidates.length === 0 && batch.items.length === 0;
 
@@ -229,7 +247,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
             return;
           }
           setSheetError(null);
-          setRegenIds((current) => (regenerating.length > 0 ? [...current, c.id] : [c.id]));
+          setRegenIds((current) => (regenerating.length > 0 ? [...new Set([...current, c.id])] : [c.id]));
           try {
             await replaceCv(position.id, c.id, file);
           } catch (error) {

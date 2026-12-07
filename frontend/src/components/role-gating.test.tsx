@@ -78,7 +78,7 @@ describe("role-gated candidate actions", () => {
     expect(actionProps.onDelete).toHaveBeenCalledWith(candidate);
   });
 
-  it("offers Regenerate only on reports made with an older template", () => {
+  it("offers Regenerate on reports whose template version differs from the active template (upgrade or rollback)", () => {
     const { rerender } = render(
       <TooltipProvider>
         <CandidateActions {...actionProps} role="consultant" />
@@ -88,6 +88,12 @@ describe("role-gated candidate actions", () => {
     rerender(
       <TooltipProvider>
         <CandidateActions {...actionProps} activeTemplateVersion={4} role="consultant" />
+      </TooltipProvider>,
+    );
+    expect(screen.getByRole("button", { name: /^regenerate$/i })).toBeInTheDocument();
+    rerender(
+      <TooltipProvider>
+        <CandidateActions {...actionProps} activeTemplateVersion={2} role="consultant" />
       </TooltipProvider>,
     );
     expect(screen.getByRole("button", { name: /^regenerate$/i })).toBeInTheDocument();
