@@ -27,7 +27,7 @@ sequenceDiagram
     API->>DB: Fetch currently Active template (if any)
     API->>API: Pass 1: Deterministic exact label match
     opt Unmatched draft fields remain
-        API->>AI: Pass 2: Semantic field match (Decisions API / /responses)
+        API->>AI: Pass 2: Semantic field match (/responses, store: false)
         AI-->>API: Suggested key matches or null
     end
     API->>API: Store {docx_bytes, schema, expires_at} in RAM (draft_id)
@@ -105,6 +105,7 @@ flowchart LR
 * **Zero-AI fast path:** If Pass 1 matches 100% of fields (e.g., styling-only update), Pass 2 is skipped.
 * **1:1 `key` uniqueness:** No two fields in the same schema may claim the same `key` (enforced in both prompt and Confirm validation).
 * **Label preservation:** Matching reuses only the internal `key` and `missing_policy`; the new template's visible label and `.docx` text are never overwritten.
+* **API surface:** Pass 2 uses `/responses` Structured Outputs (`"store": false`) rather than `/openai/v1/decisions`, which was verified unsupported (`400`) on the provisioned Azure deployment.
 
 ---
 
