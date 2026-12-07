@@ -50,7 +50,9 @@ FieldLock = Literal["contact", "manual"] | None
 MissingRule = Literal["leave_blank", "remove_line"]
 MatchKind = Literal["same_label", "suggested", "new"]
 FillPattern = Literal["whole_line", "label_value", "inline", "table_cell"]
-CoverMetadataKind = Literal["job_title", "hiring_company", "date", "prepared_by"]
+CoverMetadataKind = Literal[
+    "candidate_name", "job_title", "hiring_company", "date", "prepared_by"
+]
 
 
 class TemplateValidationError(Exception):
@@ -58,29 +60,54 @@ class TemplateValidationError(Exception):
 
 
 TEMPLATE_PARSE_INSTRUCTIONS = """\
-You are parsing a human-written executive search candidate report Word (.docx) template.
-You are given a numbered XML outline of paragraphs (p0, p1, ...), table cells
-(t0_r0_c0, ...), headers (h0_p0), and footers (f0_p0).
+You are parsing an unseen, human-written executive search candidate report Word (.docx)
+template. You are given a numbered XML outline of headers (h0_p0), footers (f0_p0),
+body paragraphs (p0, p1, ...), and table cells (t0_r0_c0, ...).
 
-Classify every outline element into one of five buckets:
-1. Untouched boilerplate (logos, "CONFIDENTIAL", disclaimers, copyright) -> OMIT.
-2. Cover metadata (job_title, hiring_company, date, prepared_by) -> put in cover_metadata.
-   Detect the cover date_format (e.g., "D MMMM YYYY" for "2 November 2026" or "MMMM YYYY"
-   for "March 2025"), or null if none.
-3. CV fields (scalar values, lists, repeating or nested sections like Education or
-   Professional Career) -> put in fields with exact anchor indices, fill_pattern
-   ("whole_line", "label_value", "inline", or "table_cell"), label_anchor (for table_cell),
-   extra_example_anchors (extra example rows to delete at render time), lock ("contact"
-   for email/phone/mobile/address/linkedin/location contact fields, else null), and smart
-   default_rule ("leave_blank" for core/contact fields, "remove_line" for optional details
-   like family/marital status or optional sections).
-4. Manual hand-filled slots (e.g., "[Write your comments on the candidate here.]",
-   consultant commentary boxes) -> put in fields with lock="manual", kind="single",
-   kind_label="Filled in by hand", default_rule="leave_blank", and placeholder set to the
-   verbatim placeholder text.
-5. Generator instructions written inside the template (e.g., "oldest-first chronological
-   order", "bold the main degree", "maximum 3 lines") -> put in instructions with their
-   exact anchor indices so they can be applied and stripped from rendered reports.
+Classify outline elements into five buckets:
+1. Untouched boilerplate (firm name, logos, "Candidate Report", "PRIVATE & CONFIDENTIAL",
+   static disclaimers, static footers) -> OMIT completely.
+2. Cover / header metadata -> put in cover_metadata with kind in:
+   - "candidate_name": candidate name placeholder on the cover page or page header
+     (e.g., example name "Anna Lindqvist" or "Candidate Name" in cover/header).
+   - "job_title": open role title on the cover (e.g., "Chief Executive Officer" or
+     inline "For the position of Job Title").
+   - "hiring_company": client/company name on the cover OR inline inside a confidentiality
+     notice (e.g., "Trey Research", "Client", or "[Client Name]"). Always set placeholder
+     to the exact substring to replace when fill_pattern is "inline".
+   - "date": report date on the cover (e.g., "March 2025" or "Date"). Detect date_format
+     only when an example date is shown (e.g., "MMMM YYYY" for "March 2025",
+     "D MMMM YYYY" for "2 November 2026"); otherwise set date_format to null.
+   - "prepared_by": ONLY an explicit "Prepared by: ..." / consultant email line.
+3. CV fields -> put in fields:
+   - Use the EXACT visible field label from the document (without trailing colon), NEVER
+     prefixed with the section name (put the section heading in `section` instead).
+   - For sections made of individual labeled fields (e.g., Personal Details with Name,
+     Address, Mobile, Email, or Current Position with Position, Company): emit ONLY the
+     individual scalar fields (`kind: "single"`); do NOT emit a separate field for the
+     section heading itself.
+   - For repeating sections (e.g., Education, Courses, Board Memberships, Other,
+     Professional Career): emit EXACTLY ONE field per section using the section heading
+     as `label` (`kind: "section_list"` for flat repeating items, `kind: "section_nested"`
+     for company -> multiple roles blocks). Set `anchor` to the first prototype entry row
+     and list ALL remaining example/placeholder rows of that section in
+     `extra_example_anchors` so the renderer deletes them. NEVER emit separate Role 1 /
+     Role 2 / Entry fields.
+   - Use `fill_pattern`: "table_cell" ONLY for `tN_rN_cN` table cells (never for `pN`
+     paragraphs); "label_value" for `Label:\\t` or `Label: value` paragraphs; "inline"
+     for substring replacement; "whole_line" for full-paragraph replacement.
+   - Set `lock: "contact"` ONLY on contact fields (Address, Mobile, Phone, Email,
+     LinkedIn); never on Name or section fields. Set `default_rule: "leave_blank"` for
+     core/contact fields and `"remove_line"` for optional personal details (Year of birth,
+     Marital/Family status, Interests, optional sections).
+4. Manual hand-filled slots (e.g., "[Write your comments on the candidate here.]" or
+   empty Comments section meant for the consultant to fill in Word) -> emit ONE field
+   with `lock: "manual"`, `kind: "single"`, `kind_label: "Filled in by hand"`,
+   `default_rule: "leave_blank"`, `placeholder` set to the verbatim placeholder text.
+5. Generator instructions -> ONLY explicit editorial rules telling how to format or order
+   candidate content (e.g., "in chronological order", "most important education in bold").
+   Record their exact anchor indices. NEVER classify legal/confidentiality disclaimers or
+   generic example row labels ("Free text, including...") as generator instructions.
 
 Return strictly valid JSON matching the schema. Never invent anchors not in the outline."""
 
@@ -100,7 +127,13 @@ TEMPLATE_PARSE_JSON_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "kind": {
                         "type": "string",
-                        "enum": ["job_title", "hiring_company", "date", "prepared_by"],
+                        "enum": [
+                            "candidate_name",
+                            "job_title",
+                            "hiring_company",
+                            "date",
+                            "prepared_by",
+                        ],
                     },
                     "label": {"type": "string"},
                     "anchor": {"type": "string"},
@@ -358,7 +391,10 @@ def _parse_cover_metadata(raw_items: Any) -> tuple[CoverMetadataAnchor, ...]:
             continue
         kind = item.get("kind")
         anchor = str(item.get("anchor", "")).strip()
-        if kind not in ("job_title", "hiring_company", "date", "prepared_by") or not anchor:
+        if (
+            kind not in ("candidate_name", "job_title", "hiring_company", "date", "prepared_by")
+            or not anchor
+        ):
             continue
         fill_pattern = item.get("fill_pattern")
         if fill_pattern not in ("whole_line", "label_value", "inline", "table_cell"):
