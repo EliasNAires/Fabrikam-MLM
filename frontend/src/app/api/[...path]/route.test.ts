@@ -128,4 +128,19 @@ describe("Runtime /api/[...path] proxy", () => {
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe("/api/positions/?limit=10");
   });
+
+  it("sets Cache-Control: no-store on proxied API responses unless upstream specifies one", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ email: "daniel.okafor@fabrikam.example", role: "manager" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const req = new Request("http://localhost:3000/api/auth/me");
+    const res = await GET(req, { params: Promise.resolve({ path: ["auth", "me"] }) });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
 });

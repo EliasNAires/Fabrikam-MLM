@@ -67,7 +67,10 @@ async function proxyToBackend(request: Request, context: RouteContext): Promise<
     if (request.signal.aborted) {
       return new Response(null, { status: 204 });
     }
-    return Response.json({ detail: "Backend service unavailable." }, { status: 503 });
+    return Response.json(
+      { detail: "Backend service unavailable." },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
   }
 
   const responseHeaders = new Headers();
@@ -95,6 +98,10 @@ async function proxyToBackend(request: Request, context: RouteContext): Promise<
     if (singleCookie) {
       responseHeaders.append("set-cookie", singleCookie);
     }
+  }
+
+  if (!responseHeaders.has("cache-control")) {
+    responseHeaders.set("cache-control", "no-store");
   }
 
   const body = BODY_FORBIDDEN_STATUSES.has(upstream.status) ? null : upstream.body;

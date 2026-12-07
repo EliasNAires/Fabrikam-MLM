@@ -269,6 +269,9 @@ az identity federated-credential create \
   --issuer "https://token.actions.githubusercontent.com" \
   --subject "repo:${GITHUB_ORG}/${GITHUB_REPO}:ref:refs/heads/main" \
   --audiences "api://AzureADTokenExchange"
+# Note: newer GitHub repositories emit immutable owner/repo IDs in the OIDC subject
+# (e.g., repo:<owner>@<owner_id>/<repo>@<repo_id>:ref:refs/heads/main). If azure/login
+# reports AADSTS700213, re-run the command above with the exact subject shown in the error.
 
 az role assignment create \
   --assignee-object-id "$SP_OBJECT_ID" \

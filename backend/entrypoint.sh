@@ -27,4 +27,4 @@ asyncio.run(main())
 fi
 
 echo "Starting Uvicorn server..."
-exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log
+exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log --no-server-header
