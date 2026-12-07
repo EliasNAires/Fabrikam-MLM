@@ -5,7 +5,7 @@ export async function GET(
   context: { params: Promise<{ id: string }> },
 ): Promise<Response> {
   const { id } = await context.params;
-  const backendUrl = process.env.BACKEND_URL || "http://localhost:8000";
+  const backendUrl = (process.env.BACKEND_URL || "http://localhost:8000").replace(/\/+$/, "");
   const upstreamUrl = `${backendUrl}/api/positions/${encodeURIComponent(id)}/events`;
 
   const headers: Record<string, string> = {

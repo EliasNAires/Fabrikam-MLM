@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     session_secret: str
     cookie_secure: bool = False
     seed_default_password: str = "fabrikam-dev"
+    applicationinsights_connection_string: str = ""
 
     def active_ai_config(self) -> ActiveAIConfig:
         if self.ai_profile == "personal":

@@ -64,3 +64,38 @@ async def test_health_returns_503_when_blob_fails(
 
     assert response.status_code == 503
     assert response.json() == {"status": "error", "db": "ok", "blob": "error"}
+
+
+async def test_health_default_blob_check_is_read_only_get_container_properties(
+    async_client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.adapters import blob as blob_adapter
+
+    calls: list[str] = []
+
+    class FakeContainerClient:
+        async def get_container_properties(self) -> dict[str, str]:
+            calls.append("get_container_properties")
+            return {"name": "fabrikam-files"}
+
+        async def create_container(self) -> None:
+            calls.append("create_container")
+            raise AssertionError("Health check must not write to Blob Storage")
+
+    class FakeBlobServiceClient:
+        def get_container_client(self, _name: str) -> FakeContainerClient:
+            return FakeContainerClient()
+
+    app.dependency_overrides[check_db_dependency] = lambda: _ok_check
+    monkeypatch.setattr(
+        blob_adapter,
+        "get_blob_service_client",
+        lambda _settings: FakeBlobServiceClient(),
+    )
+
+    response = await async_client.get("/api/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "db": "ok", "blob": "ok"}
+    assert calls == ["get_container_properties"]

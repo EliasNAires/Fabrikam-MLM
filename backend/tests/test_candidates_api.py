@@ -1100,6 +1100,73 @@ async def test_replace_cv_rejects_non_cv_and_non_english_without_destroying_orig
     assert blobs[orig_docx_path] == orig_docx_bytes
 
 
+async def test_batch_zip_downloads_blobs_concurrently_with_semaphore_bound(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos = pipeline_env["position"]
+    tpl = pipeline_env["template"]
+    clara = pipeline_env["users"][CONSULTANT_EMAIL]
+    blobs: dict[str, bytes] = pipeline_env["blobs"]
+
+    total_candidates = 8
+    for idx in range(total_candidates):
+        cand = Candidate(
+            position_id=pos.id,
+            full_name=f"Candidate {idx:02d}",
+            cv_file_path=f"positions/{pos.id}/cvs/c{idx}.pdf",
+        )
+        db_session.add(cand)
+        await db_session.flush()
+        docx_path = f"positions/{pos.id}/reports/{cand.id}/c{idx}.docx"
+        blobs[docx_path] = f"PK-doc-{idx}".encode()
+        db_session.add(
+            Report(
+                candidate_id=cand.id,
+                template_id=tpl.id,
+                generated_by=clara.id,
+                status="ready",
+                extracted_data={},
+                blank_fields=[],
+                docx_file_path=docx_path,
+            )
+        )
+    await db_session.commit()
+
+    in_flight = 0
+    max_in_flight = 0
+    original_download = pipeline_env["blob_ops"].download
+
+    async def _tracked_download(path: str) -> bytes:
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        try:
+            await asyncio.sleep(0.02)
+            return await original_download(path)
+        finally:
+            in_flight -= 1
+
+    tracked_ops = BlobOps(
+        upload=pipeline_env["blob_ops"].upload,
+        download=_tracked_download,
+        delete=pipeline_env["blob_ops"].delete,
+        delete_prefix=pipeline_env["blob_ops"].delete_prefix,
+    )
+    app.dependency_overrides[get_blob_ops_dependency] = lambda: tracked_ops
+
+    zip_resp = await api_client.get(f"/api/positions/{pos.id}/reports.zip")
+    assert zip_resp.status_code == 200
+    assert max_in_flight == 5
+
+    with zipfile.ZipFile(BytesIO(zip_resp.content)) as zf:
+        assert zf.namelist() == [f"Candidate_{idx:02d}.docx" for idx in range(total_candidates)]
+        for idx in range(total_candidates):
+            assert zf.read(f"Candidate_{idx:02d}.docx") == f"PK-doc-{idx}".encode()
+
+
 
 
 

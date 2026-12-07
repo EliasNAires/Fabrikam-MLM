@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -44,6 +45,10 @@ _SEMANTIC_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
 class StructuredAIResult:
     data: dict[str, Any]
     total_tokens: int | None = None
+    retry_429_attempts: int = 0
+
+
+logger = logging.getLogger(__name__)
 
 
 class AIClient(Protocol):
@@ -727,6 +732,7 @@ class AzureOpenAIClient:
         if max_output_tokens is not None:
             request_kwargs["max_output_tokens"] = max_output_tokens
 
+        retry_429_attempts = 0
         for attempt in range(self._max_attempts):
             try:
                 response = await self._client.responses.create(**request_kwargs)
@@ -735,11 +741,25 @@ class AzureOpenAIClient:
                 return StructuredAIResult(
                     data=json.loads(response.output_text),
                     total_tokens=int(total_tokens) if isinstance(total_tokens, int) else None,
+                    retry_429_attempts=retry_429_attempts,
                 )
             except RateLimitError as exc:
                 if attempt + 1 >= self._max_attempts:
                     raise
-                await self._sleep(_retry_delay_seconds(exc, attempt))
+                retry_429_attempts += 1
+                delay = _retry_delay_seconds(exc, attempt)
+                logger.warning(
+                    "ai_rate_limit_retry",
+                    extra={
+                        "fields": {
+                            "event": "ai_rate_limit_retry",
+                            "call_type": schema_name,
+                            "retry_429_attempt": retry_429_attempts,
+                            "retry_delay_s": round(delay, 3),
+                        }
+                    },
+                )
+                await self._sleep(delay)
             except APIConnectionError as exc:
                 if attempt + 1 >= self._max_attempts:
                     raise

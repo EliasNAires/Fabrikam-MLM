@@ -153,3 +153,130 @@ flowchart LR
 * **Path-Filtered CD:** Documentation-only changes (`docs/**`, `README.md`) skip Docker builds and deployments. Changes to `backend/**` or `frontend/**` rebuild and update only the affected Container App.
 * **Immutable SHA Tags & Rollback:** Images are tagged with `${{ github.sha }}` for exact commit traceability. Azure Container Apps boots the new revision, verifies `/api/health`, and shifts traffic automatically; if a logic issue appears after rollout, rolling back is a single revision activation in Azure or `git revert` on `main`.
 * **Production Release-Window Evolution:** Once live consultants are onboarded, switching the CD trigger from `push: main` to release tags (`v*` / `hotfix-*`) deployed during low-activity hours prevents Backend container swaps from interrupting active in-memory CV batches.
+
+---
+
+## 7. Operator Deployment & GitHub OIDC Runbook
+
+Run all live `az` commands from an authenticated operator terminal (`az login`) so live Azure credentials and `@secure()` secrets never pass through an automated agent or commit history.
+
+### 7.1 Pre-Deploy PostgreSQL SKU Availability Check
+
+Confirm `Standard_B1ms` is available in your target region before creating the Resource Group:
+
+```bash
+LOCATION="eastus2"
+RG="rg-fabrikam-prod"
+
+az postgres flexible-server list-skus --location "$LOCATION" \
+  --query "[?contains(supportedServerEditions[].supportedServerSkus[].name, 'Standard_B1ms')].name" \
+  -o table
+```
+
+### 7.2 Provision Infrastructure & Roll Out Initial Images
+
+Create the Resource Group and run a clean two-pass idempotent Bicep deployment:
+1. **Pass 1 (`deployContainerApps=false`):** Provisions ACR, both UAMIs + RBAC role assignments (giving Azure RBAC propagation a head start), Key Vault + secrets, PostgreSQL 16, private Blob Storage (`fabrikam-files`), Log Analytics + Application Insights, and the Container Apps Environment.
+2. **Build & push initial images** via `az acr build`.
+3. **Pass 2 (`deployContainerApps=true`):** Provisions the Backend (internal) and Frontend (external) Container Apps wired to the freshly pushed images and `/api/health` probes.
+
+```bash
+az group create --name "$RG" --location "$LOCATION"
+
+# Set @secure() values in your local shell (never commit to Git)
+export AZURE_OPENAI_ENDPOINT="https://<your-resource>.openai.azure.com/openai/v1/"
+export AZURE_OPENAI_API_KEY="<your-azure-openai-api-key>"
+export POSTGRES_ADMIN_PASSWORD="<strong-postgres-password>"
+export SESSION_SECRET="$(openssl rand -hex 32)"
+export SEED_DEFAULT_PASSWORD="<non-default-demo-password>"
+
+# Pass 1: Core infrastructure, ACR, UAMIs, RBAC, Key Vault, DB, Storage, Monitoring
+az deployment group create \
+  --resource-group "$RG" \
+  --template-file infra/main.bicep \
+  --parameters \
+    location="$LOCATION" \
+    deployContainerApps=false \
+    azureOpenAiEndpoint="$AZURE_OPENAI_ENDPOINT" \
+    azureOpenAiApiKey="$AZURE_OPENAI_API_KEY" \
+    postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" \
+    sessionSecret="$SESSION_SECRET" \
+    seedDefaultPassword="$SEED_DEFAULT_PASSWORD"
+
+ACR_NAME=$(az deployment group show -g "$RG" -n main --query properties.outputs.acrName.value -o tsv)
+ACR_LOGIN_SERVER=$(az deployment group show -g "$RG" -n main --query properties.outputs.acrLoginServer.value -o tsv)
+INIT_TAG=$(git rev-parse HEAD)
+
+# Build and push immutable commit-SHA images to ACR
+az acr build --registry "$ACR_NAME" --image "backend:${INIT_TAG}" ./backend
+az acr build --registry "$ACR_NAME" --image "frontend:${INIT_TAG}" ./frontend
+
+# Pass 2: Provision Backend + Frontend Container Apps on the built images
+az deployment group create \
+  --resource-group "$RG" \
+  --template-file infra/main.bicep \
+  --parameters \
+    location="$LOCATION" \
+    deployContainerApps=true \
+    backendImage="${ACR_LOGIN_SERVER}/backend:${INIT_TAG}" \
+    frontendImage="${ACR_LOGIN_SERVER}/frontend:${INIT_TAG}" \
+    azureOpenAiEndpoint="$AZURE_OPENAI_ENDPOINT" \
+    azureOpenAiApiKey="$AZURE_OPENAI_API_KEY" \
+    postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" \
+    sessionSecret="$SESSION_SECRET" \
+    seedDefaultPassword="$SEED_DEFAULT_PASSWORD"
+```
+
+> **Key Vault RBAC Propagation Note:** If the very first Backend revision hits a transient 30–60 second `403 Forbidden` while Azure propagates the Backend UAMI's `Key Vault Secrets User` role, wait 60 seconds and re-run the idempotent Pass 2 `az deployment group create` command.
+
+Read the remaining deployment outputs needed for GitHub Actions and smoke testing:
+
+```bash
+az deployment group show -g "$RG" -n main --query properties.outputs -o table
+```
+
+### 7.3 One-Time GitHub Actions OIDC Setup
+
+Create an Entra ID App Registration + Federated Credential scoped strictly to `main` and grant `Contributor` strictly on the single Resource Group (`$RG`):
+
+```bash
+GITHUB_ORG="<github-owner-or-org>"
+GITHUB_REPO="<github-repo-name>"
+SUBSCRIPTION_ID=$(az account show --query id -o tsv)
+TENANT_ID=$(az account show --query tenantId -o tsv)
+
+APP_ID=$(az ad app create --display-name "fabrikam-github-oidc" --query appId -o tsv)
+SP_OBJECT_ID=$(az ad sp create --id "$APP_ID" --query id -o tsv)
+
+az ad app federated-credential create --id "$APP_ID" --parameters "{
+  \"name\": \"github-main-deploy\",
+  \"issuer\": \"https://token.actions.githubusercontent.com\",
+  \"subject\": \"repo:${GITHUB_ORG}/${GITHUB_REPO}:ref:refs/heads/main\",
+  \"audiences\": [\"api://AzureADTokenExchange\"]
+}"
+
+az role assignment create \
+  --assignee-object-id "$SP_OBJECT_ID" \
+  --assignee-principal-type ServicePrincipal \
+  --role Contributor \
+  --scope "/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RG}"
+
+echo "AZURE_CLIENT_ID=$APP_ID"
+echo "AZURE_TENANT_ID=$TENANT_ID"
+echo "AZURE_SUBSCRIPTION_ID=$SUBSCRIPTION_ID"
+```
+
+### 7.4 GitHub Repository Secrets & Variables
+
+Configure these in **Settings → Secrets and variables → Actions** for `.github/workflows/ci-cd.yml`:
+
+| Type | Name | Value Source |
+| :--- | :--- | :--- |
+| **Secret** | `AZURE_CLIENT_ID` | Entra ID App Registration `appId` from Section 7.3 |
+| **Secret** | `AZURE_TENANT_ID` | Azure Tenant ID from Section 7.3 |
+| **Secret** | `AZURE_SUBSCRIPTION_ID` | Azure Subscription ID from Section 7.3 |
+| **Variable** | `AZURE_RESOURCE_GROUP` | Resource Group name (e.g., `rg-fabrikam-prod`) |
+| **Variable** | `AZURE_ACR_NAME` | Bicep output `acrName` |
+| **Variable** | `AZURE_BACKEND_APP_NAME` | Bicep output `backendAppName` (e.g., `fabrikam-backend`) |
+| **Variable** | `AZURE_FRONTEND_APP_NAME` | Bicep output `frontendAppName` (e.g., `fabrikam-frontend`) |
+| **Variable** | `AZURE_FRONTEND_FQDN` | Bicep output `frontendPublicFqdn` |

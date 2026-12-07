@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable
 from typing import Annotated
 
@@ -13,6 +14,8 @@ from app.services.auth import (
     verify_session_token,
 )
 
+logger = logging.getLogger(__name__)
+
 
 def get_session_max_age_seconds() -> int:
     return SESSION_MAX_AGE_SECONDS
@@ -25,6 +28,18 @@ async def get_current_user(
 ) -> User:
     token = request.cookies.get(SESSION_COOKIE_NAME)
     if not token:
+        logger.warning(
+            "auth_denied",
+            extra={
+                "fields": {
+                    "event": "auth_denied",
+                    "status_code": 401,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "reason": "missing_session_cookie",
+                }
+            },
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated.",
@@ -32,6 +47,18 @@ async def get_current_user(
 
     user_id = verify_session_token(token, secret=settings.session_secret)
     if user_id is None:
+        logger.warning(
+            "auth_denied",
+            extra={
+                "fields": {
+                    "event": "auth_denied",
+                    "status_code": 401,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "reason": "invalid_session",
+                }
+            },
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session expired or invalid.",
@@ -39,10 +66,23 @@ async def get_current_user(
 
     user = await db.get(User, user_id)
     if user is None:
+        logger.warning(
+            "auth_denied",
+            extra={
+                "fields": {
+                    "event": "auth_denied",
+                    "status_code": 401,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "reason": "unknown_user",
+                }
+            },
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session expired or invalid.",
         )
+    request.state.user_role = user.role
     return user
 
 
@@ -71,9 +111,23 @@ def get_session_validator(
 
 
 async def require_manager(
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
 ) -> User:
     if user.role != "manager":
+        logger.warning(
+            "auth_denied",
+            extra={
+                "fields": {
+                    "event": "auth_denied",
+                    "status_code": 403,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "user_role": user.role,
+                    "reason": "manager_role_required",
+                }
+            },
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Manager role required.",

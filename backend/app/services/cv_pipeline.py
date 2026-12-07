@@ -52,7 +52,7 @@ class BlobOps:
     upload: Callable[[str, bytes, str | None], Awaitable[None]]
     download: Callable[[str], Awaitable[bytes]]
     delete: Callable[[str], Awaitable[None]]
-    delete_prefix: Callable[[str], Awaitable[None]] | None = None
+    delete_prefix: Callable[[str], Awaitable[int | None]] | None = None
 
 
 @dataclass(frozen=True)
@@ -252,6 +252,18 @@ class CvPipeline:
                     on_resume=lambda: emit_stage("validating"),
                 )
                 logger.info(
+                    "classification_gate",
+                    extra={
+                        "fields": {
+                            "event": "classification_gate",
+                            "position_id": str(job.position_id),
+                            "job_id": job.job_id,
+                            "is_cv": classification.is_cv,
+                            "is_english": classification.is_english,
+                        }
+                    },
+                )
+                logger.info(
                     "cv_stage_done position_id=%s job_id=%s stage=validating "
                     "duration_ms=%d token_usage=%s",
                     job.position_id,
@@ -290,6 +302,7 @@ class CvPipeline:
             emit({"kind": "generating"})
             t_gen = time.monotonic()
             now = datetime.now(UTC)
+            t_render = time.monotonic()
             rendered = await asyncio.to_thread(
                 render_candidate_report,
                 template_docx_bytes=template_bytes,
@@ -299,6 +312,19 @@ class CvPipeline:
                 hiring_company=position.hiring_company,
                 prepared_by_email=job.uploader_email,
                 generated_at=now,
+            )
+            logger.info(
+                "docx_rendered",
+                extra={
+                    "fields": {
+                        "event": "docx_rendered",
+                        "position_id": str(job.position_id),
+                        "job_id": job.job_id,
+                        "template_version_id": str(template.id),
+                        "blank_field_count": len(rendered.blank_fields),
+                        "render_ms": int((time.monotonic() - t_render) * 1000),
+                    }
+                },
             )
             full_name = _normalize_full_name(extracted.get("full_name"))
             candidate_id = uuid.uuid4()
@@ -464,6 +490,18 @@ class CvPipeline:
                     on_wait=emit_waiting,
                     on_resume=emit_validating,
                 )
+                logger.info(
+                    "classification_gate",
+                    extra={
+                        "fields": {
+                            "event": "classification_gate",
+                            "position_id": str(position_id),
+                            "job_id": job_id,
+                            "is_cv": classification.is_cv,
+                            "is_english": classification.is_english,
+                        }
+                    },
+                )
                 if not classification.is_cv or not classification.is_english:
                     reason = "not_cv" if not classification.is_cv else "not_english"
                     logger.warning(
@@ -499,6 +537,7 @@ class CvPipeline:
                 new_status="generating",
             )
             now = datetime.now(UTC)
+            t_render = time.monotonic()
             rendered = await asyncio.to_thread(
                 render_candidate_report,
                 template_docx_bytes=template_bytes,
@@ -508,6 +547,19 @@ class CvPipeline:
                 hiring_company=position.hiring_company,
                 prepared_by_email=requested_by_email,
                 generated_at=now,
+            )
+            logger.info(
+                "docx_rendered",
+                extra={
+                    "fields": {
+                        "event": "docx_rendered",
+                        "position_id": str(position_id),
+                        "job_id": job_id,
+                        "template_version_id": str(template.id),
+                        "blank_field_count": len(rendered.blank_fields),
+                        "render_ms": int((time.monotonic() - t_render) * 1000),
+                    }
+                },
             )
             full_name = _normalize_full_name(extracted.get("full_name"))
 

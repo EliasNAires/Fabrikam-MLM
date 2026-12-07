@@ -1,3 +1,5 @@
+import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -241,6 +243,7 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
 
 async def _call_ai_paced(
     *,
+    call_type: str,
     ai_client: Any,
     token_bucket: SlidingWindowTokenBucket | None,
     instructions: str,
@@ -253,12 +256,15 @@ async def _call_ai_paced(
 ) -> StructuredAIResult:
     estimated_in = estimate_input_tokens(instructions + "\n" + input_text, len(input_images))
     lease = None
+    pacer_wait_ms = 0
     if token_bucket is not None:
+        t_wait = time.monotonic()
         lease = await token_bucket.acquire(
             estimated_in + max_output_tokens,
             on_wait=on_wait,
             on_resume=on_resume,
         )
+        pacer_wait_ms = int((time.monotonic() - t_wait) * 1000)
 
     try:
         if hasattr(ai_client, "generate_structured_with_usage"):
@@ -281,10 +287,22 @@ async def _call_ai_paced(
             await token_bucket.reconcile(lease, actual_tokens=0)
         raise
 
+    actual = result.total_tokens if result.total_tokens is not None else estimated_in
     if token_bucket is not None and lease is not None:
-        actual = result.total_tokens if result.total_tokens is not None else estimated_in
         await token_bucket.reconcile(lease, actual_tokens=actual)
 
+    logging.getLogger(__name__).info(
+        "ai_call_completed",
+        extra={
+            "fields": {
+                "event": "ai_call_completed",
+                "call_type": call_type,
+                "tokens_used": actual,
+                "pacer_wait_ms": pacer_wait_ms,
+                "retry_429_attempt": result.retry_429_attempts,
+            }
+        },
+    )
     return result
 
 
@@ -310,6 +328,7 @@ async def classify_cv(
     max_tokens = classify_max_output_tokens(model_name)
 
     result = await _call_ai_paced(
+        call_type="classify_cv",
         ai_client=ai_client,
         token_bucket=token_bucket,
         instructions=CLASSIFY_INSTRUCTIONS,
@@ -353,6 +372,7 @@ async def extract_cv_fields(
         input_text = f"Document filename: {payload.file_name}\n\n{payload.text}"
 
     result = await _call_ai_paced(
+        call_type="extract_cv",
         ai_client=ai_client,
         token_bucket=token_bucket,
         instructions=instructions,

@@ -1,0 +1,50 @@
+# Optional pre-deploy packaging test override.
+# Run: docker compose -f compose.yaml -f compose.prod.yaml up --build
+# Verifies both production Dockerfiles, backend/entrypoint.sh migrations + seeding,
+# internal backend /api/health, and runtime BACKEND_URL + unbuffered SSE proxying locally.
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      azurite:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql+asyncpg://fabrikam:fabrikam_dev@postgres:5432/fabrikam
+      # Standard public Azurite local emulator key (container-to-container hostname).
+      AZURE_STORAGE_CONNECTION_STRING: DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;
+      AZURE_STORAGE_CONTAINER: fabrikam-files
+      MOCK_AI: "true"
+      SESSION_SECRET: local-prod-packaging-test-secret
+      SEED_DEFAULT_PASSWORD: fabrikam-dev
+      COOKIE_SECURE: "false"
+    expose:
+      - "8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "3000:3000"

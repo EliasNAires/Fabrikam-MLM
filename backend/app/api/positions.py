@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, field_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -20,7 +20,7 @@ from app.services.zip_export import safe_docx_filename
 router = APIRouter(prefix="/api/positions", tags=["positions"])
 logger = logging.getLogger(__name__)
 
-BlobPrefixDeleter = Callable[[str], Awaitable[None]]
+BlobPrefixDeleter = Callable[[str], Awaitable[int | None]]
 
 ReportStatusLiteral = Literal[
     "queued", "validating", "extracting", "generating", "ready", "failed"
@@ -270,7 +270,7 @@ async def update_position(
 @router.delete("/{position_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_position(
     position_id: uuid.UUID,
-    _manager: Annotated[User, Depends(require_manager)],
+    manager: Annotated[User, Depends(require_manager)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     delete_prefix: Annotated[BlobPrefixDeleter, Depends(delete_blob_prefix_dependency)],
 ) -> Response:
@@ -278,14 +278,50 @@ async def delete_position(
     if position is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Position not found.")
 
+    deleted_candidates = int(
+        (
+            await db.scalar(
+                select(func.count(Candidate.id)).where(Candidate.position_id == position_id)
+            )
+        )
+        or 0
+    )
+    deleted_reports = int(
+        (
+            await db.scalar(
+                select(func.count(Report.id))
+                .join(Candidate, Report.candidate_id == Candidate.id)
+                .where(Candidate.position_id == position_id)
+            )
+        )
+        or 0
+    )
+
     await db.delete(position)
     await db.commit()
+    deleted_blobs = 0
     try:
-        await retry_blob_delete(lambda: delete_prefix(f"positions/{position_id}/"))
+        prefix_count = await retry_blob_delete(lambda: delete_prefix(f"positions/{position_id}/"))
+        if isinstance(prefix_count, int):
+            deleted_blobs = prefix_count
     except Exception as exc:
         logger.error(
             "position_blob_prefix_cleanup_failed position_id=%s error_type=%s",
             position_id,
             type(exc).__name__,
         )
+
+    logger.info(
+        "position_deleted",
+        extra={
+            "fields": {
+                "event": "position_deleted",
+                "position_id": str(position_id),
+                "actor_role": manager.role,
+                "deleted_candidates": deleted_candidates,
+                "deleted_reports": deleted_reports,
+                "deleted_blobs": deleted_blobs,
+            }
+        },
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

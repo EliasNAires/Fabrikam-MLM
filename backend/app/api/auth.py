@@ -1,7 +1,8 @@
+import logging
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,7 @@ from app.services.auth import (
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
 
 
 class LoginRequest(BaseModel):
@@ -54,6 +56,7 @@ def _cookie_options(settings: Settings) -> dict[str, object]:
 
 @router.post("/login", response_model=UserResponse)
 async def login(
+    request: Request,
     payload: LoginRequest,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db_session)],
@@ -62,11 +65,24 @@ async def login(
     email = normalize_email(payload.email)
     user = await db.scalar(select(User).where(User.email == email))
     if user is None or not verify_password(payload.password, user.password_hash):
+        logger.warning(
+            "auth_denied",
+            extra={
+                "fields": {
+                    "event": "auth_denied",
+                    "status_code": 401,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "reason": "invalid_credentials",
+                }
+            },
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
 
+    request.state.user_role = user.role
     token = create_session_token(user.id, secret=settings.session_secret)
     response.set_cookie(
         value=token,

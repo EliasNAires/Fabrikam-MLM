@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app.adapters.blob import ensure_container_exists
+from app.adapters.blob import check_blob_container
 from app.adapters.db import check_db_connection
 from app.config import get_settings
 
@@ -26,7 +26,7 @@ def check_db_dependency() -> HealthCheckFn:
 
 def check_blob_dependency() -> HealthCheckFn:
     async def _check_blob() -> None:
-        await ensure_container_exists(get_settings())
+        await check_blob_container(get_settings())
 
     return _check_blob
 

@@ -1,8 +1,7 @@
 import type { NextConfig } from "next";
 
-const backendUrl = process.env.BACKEND_URL || "http://localhost:8000";
-
 const nextConfig: NextConfig = {
+  output: "standalone",
   turbopack: {
     // Tailwind CSS v4 compiles globals.css through its Turbopack loader.
     rules: {
@@ -11,14 +10,6 @@ const nextConfig: NextConfig = {
         as: "*.css",
       },
     },
-  },
-  async rewrites() {
-    return [
-      {
-        source: "/api/:path*",
-        destination: `${backendUrl}/api/:path*`,
-      },
-    ];
   },
 };
 

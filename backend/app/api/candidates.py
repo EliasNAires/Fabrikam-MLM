@@ -492,18 +492,20 @@ async def replace_candidate_cv(
 async def delete_candidate(
     position_id: uuid.UUID,
     candidate_id: uuid.UUID,
-    _manager: Annotated[User, Depends(require_manager)],
+    manager: Annotated[User, Depends(require_manager)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     blob_ops: Annotated[BlobOps, Depends(get_blob_ops_dependency)],
 ) -> Response:
     candidate = await _require_candidate_with_report(db, position_id, candidate_id)
     cv_path = candidate.cv_file_path
     docx_path = candidate.report.docx_file_path if candidate.report else None
+    deleted_reports = 1 if candidate.report is not None else 0
 
     await db.delete(candidate)
     await db.commit()
     db.expire_all()
 
+    deleted_blobs = 0
     prefixes = (
         f"positions/{position_id}/cvs/{candidate_id}/",
         f"positions/{position_id}/reports/{candidate_id}/",
@@ -512,7 +514,9 @@ async def delete_candidate(
         delete_prefix = blob_ops.delete_prefix
         for prefix in prefixes:
             try:
-                await retry_blob_delete(lambda p=prefix: delete_prefix(p))
+                prefix_count = await retry_blob_delete(lambda p=prefix: delete_prefix(p))
+                if isinstance(prefix_count, int):
+                    deleted_blobs += prefix_count
             except Exception as exc:
                 logger.error(
                     "candidate_blob_prefix_cleanup_failed position_id=%s candidate_id=%s "
@@ -528,6 +532,7 @@ async def delete_candidate(
         ):
             try:
                 await retry_blob_delete(lambda p=path: blob_ops.delete(p))
+                deleted_blobs += 1
             except Exception as exc:
                 logger.error(
                     "candidate_blob_cleanup_failed position_id=%s candidate_id=%s error_type=%s",
@@ -536,6 +541,20 @@ async def delete_candidate(
                     type(exc).__name__,
                 )
 
+    logger.info(
+        "candidate_deleted",
+        extra={
+            "fields": {
+                "event": "candidate_deleted",
+                "position_id": str(position_id),
+                "candidate_id": str(candidate_id),
+                "actor_role": manager.role,
+                "deleted_candidates": 1,
+                "deleted_reports": deleted_reports,
+                "deleted_blobs": deleted_blobs,
+            }
+        },
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -589,17 +608,21 @@ async def download_position_reports_zip(
             detail="No ready reports available to download for this position.",
         )
 
-    entries: list[tuple[str, bytes]] = []
-    for candidate in ready_candidates:
+    semaphore = asyncio.Semaphore(5)
+
+    async def _download_ready_report(candidate: Candidate) -> tuple[str, bytes]:
         assert candidate.report is not None
-        try:
-            docx_bytes = await blob_ops.download(candidate.report.docx_file_path)
-        except FileNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="One or more generated report files were not found.",
-            ) from exc
-        entries.append((candidate.full_name, docx_bytes))
+        async with semaphore:
+            try:
+                docx_bytes = await blob_ops.download(candidate.report.docx_file_path)
+            except FileNotFoundError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="One or more generated report files were not found.",
+                ) from exc
+            return (candidate.full_name, docx_bytes)
+
+    entries = list(await asyncio.gather(*(_download_ready_report(c) for c in ready_candidates)))
 
     zip_bytes = await asyncio.to_thread(build_reports_zip, entries)
     zip_stem = sanitize_filename_stem(f"{position.job_title}_{position.hiring_company}", "Position")

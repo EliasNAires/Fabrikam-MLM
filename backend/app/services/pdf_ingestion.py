@@ -95,6 +95,18 @@ def extract_pdf_payload(
         combined_text = "\n\n".join(part.strip() for part in pages_text if part.strip()).strip()
 
         if len(combined_text) >= MIN_TEXT_CHARS:
+            logger.info(
+                "pdf_ingested",
+                extra={
+                    "fields": {
+                        "event": "pdf_ingested",
+                        "job_id": job_id or "unknown",
+                        "page_count": page_count,
+                        "char_count": len(combined_text),
+                        "vision_fallback": False,
+                    }
+                },
+            )
             return PdfPayload(
                 file_name=file_name,
                 mode="text",
@@ -120,6 +132,18 @@ def extract_pdf_payload(
             pix = page.get_pixmap(dpi=VISION_DPI)
             images.append(bytes(pix.tobytes("png")))
 
+        logger.info(
+            "pdf_ingested",
+            extra={
+                "fields": {
+                    "event": "pdf_ingested",
+                    "job_id": job_id or "unknown",
+                    "page_count": page_count,
+                    "char_count": len(combined_text),
+                    "vision_fallback": True,
+                }
+            },
+        )
         return PdfPayload(
             file_name=file_name,
             mode="vision",
