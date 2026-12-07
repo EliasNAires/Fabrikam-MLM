@@ -195,6 +195,21 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
             "(most recent/current role and employer, or null if unclear)."
         ),
         (
+            "- Search the ENTIRE CV (header, sidebar, contact block, summary, career history, "
+            "education, and footer) for every requested field; do not limit a field to a matching "
+            "CV heading."
+        ),
+        (
+            "- ALWAYS populate every applicable field inside `fields` even when the same value "
+            "also appears in top-level `full_name`, `current_role`, or `current_company` "
+            "(e.g., if `fields` includes Name, Position, or Company, populate them too)."
+        ),
+        (
+            "- For nested career history (`section_nested`), set `company` strictly to the "
+            "employer/organization name and `roles[].title` strictly to the job title—never put "
+            "a job title into `company`."
+        ),
+        (
             "- Normalize broken PDF kerning artifacts "
             "(e.g., 'H e n r i k   D a h l' -> 'Henrik Dahl') "
             "without altering real spelling or names."

@@ -640,3 +640,77 @@ def test_preserves_prototype_bold_and_heading_only_blank_list_anchor() -> None:
     assert award_para.runs[0].bold is True
 
 
+def test_clones_section_when_instruction_shares_exact_prototype_anchor() -> None:
+    """When a template puts a generator instruction directly on the prototype row (e.g. p1),
+    cloned entries must still be inserted before the prototype/instruction paragraph is removed."""
+    doc = Document()
+    doc.add_paragraph("Education")
+    p_proto = doc.add_paragraph("Education in chronological order, most important in bold")
+    p_proto.runs[0].italic = True
+
+    schema: dict[str, Any] = {
+        "date_format": None,
+        "cover_metadata": [],
+        "fields": [
+            {
+                "key": "education",
+                "label": "Education",
+                "kind": "section_list",
+                "kind_label": "Section · list",
+                "section": "Education",
+                "targets": [
+                    {
+                        "anchor": "p1",
+                        "label_anchor": None,
+                        "fill_pattern": "whole_line",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "missing_policy": "remove_line",
+            }
+        ],
+        "instructions": [
+            {
+                "id": "inst_1",
+                "text": "Education in chronological order, most important in bold",
+                "anchors": ["p1"],
+            }
+        ],
+    }
+
+    rendered = render_candidate_report(
+        template_docx_bytes=_save_doc(doc),
+        template_schema=schema,
+        extracted_data={
+            "full_name": "Henrik Dahl",
+            "current_role": None,
+            "current_company": None,
+            "fields": {
+                "education": [
+                    {
+                        "period": "1998 to 2003",
+                        "title": "MSc Industrial Engineering",
+                        "details": "Northbrook Institute",
+                        "is_primary": True,
+                    }
+                ]
+            },
+        },
+        job_title="CFO",
+        hiring_company="Contoso",
+        prepared_by_email="clara@fabrikam.example",
+        generated_at=datetime(2026, 12, 7, 10, 0, tzinfo=UTC),
+    )
+
+    out_doc = Document(BytesIO(rendered.docx_bytes))
+    texts = [p.text for p in out_doc.paragraphs]
+    assert "Education" in texts
+    assert not any("chronological order" in t for t in texts)
+    assert any("MSc Industrial Engineering" in t for t in texts)
+    edu_para = next(p for p in out_doc.paragraphs if "MSc Industrial Engineering" in p.text)
+    assert edu_para.runs[0].bold is True
+
+
+

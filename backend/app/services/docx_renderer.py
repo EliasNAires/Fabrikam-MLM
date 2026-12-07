@@ -406,42 +406,57 @@ def _schedule_section_list(
     dict_items: list[dict[str, Any]],
     allow_bold: bool,
     clones: list[tuple[int, Callable[[], None]]],
+    style_proto_ref: _AnchorRef | None = None,
 ) -> None:
     for target in targets:
         ref = anchors.get(str(target.get("anchor") or ""))
         if ref is None:
             continue
         if ref.row is not None and ref.table is not None:
-            proto_tr = ref.row._tr
+            anchor_tr = ref.row._tr
+            proto_tr = (
+                style_proto_ref.row._tr
+                if style_proto_ref is not None and style_proto_ref.row is not None
+                else anchor_tr
+            )
             tbl = ref.table
 
             def _do_clone_table(
+                _anchor_tr: Any = anchor_tr,
                 _proto_tr: Any = proto_tr,
                 _tbl: Table = tbl,
                 _items: list[dict[str, Any]] = dict_items,
             ) -> None:
-                cursor = _proto_tr
+                cursor = _anchor_tr
                 for item in _items:
                     period, desc = _extract_section_list_parts(item)
                     bold_override = True if (allow_bold and item.get("is_primary")) else None
                     cursor = _clone_row_after(
                         cursor, _proto_tr, _tbl, period, desc, bold=bold_override
                     )
-                _remove_xml_element(_proto_tr)
+                _remove_xml_element(_anchor_tr)
 
             clones.append((ref.order_rank, _do_clone_table))
         elif ref.paragraph is not None:
-            proto_p = ref.paragraph._p
-            use_tab = "\t" in ref.paragraph.text
+            anchor_p = ref.paragraph._p
+            style_p_ref = (
+                style_proto_ref
+                if style_proto_ref is not None and style_proto_ref.paragraph is not None
+                else ref
+            )
+            assert style_p_ref.paragraph is not None
+            proto_p = style_p_ref.paragraph._p
+            use_tab = "\t" in style_p_ref.paragraph.text
             is_heading_only = normalize_label(ref.paragraph.text) == normalize_label(label)
 
             def _do_clone_para(
+                _anchor: Any = anchor_p,
                 _proto: Any = proto_p,
                 _items: list[dict[str, Any]] = dict_items,
                 _use_tab: bool = use_tab,
                 _keep_proto: bool = is_heading_only,
             ) -> None:
-                cursor = _proto
+                cursor = _anchor
                 for item in _items:
                     period, desc = _extract_section_list_parts(item)
                     line = _join_period_desc(period, desc, use_tab=_use_tab)
@@ -453,7 +468,7 @@ def _schedule_section_list(
                         bold_override = None
                     cursor = _clone_paragraph_after(cursor, _proto, line, bold=bold_override)
                 if not _keep_proto:
-                    _remove_xml_element(_proto)
+                    _remove_xml_element(_anchor)
 
             clones.append((ref.order_rank, _do_clone_para))
 
@@ -602,11 +617,14 @@ def render_candidate_report(
             blank_fields.append(label)
 
     # 2. Strip all generator instruction paragraphs (D3)
+    instruction_anchor_ids: set[str] = set()
     for inst in template_schema.get("instructions") or []:
         if not isinstance(inst, dict):
             continue
         for anchor_id in inst.get("anchors") or []:
-            _schedule_delete(anchors.get(str(anchor_id)))
+            aid = str(anchor_id)
+            instruction_anchor_ids.add(aid)
+            _schedule_delete(anchors.get(aid))
 
     section_kept_count: dict[str, int] = {}
     section_removed_min_rank: dict[str, int] = {}
@@ -703,6 +721,15 @@ def render_candidate_report(
                 clones=clones,
             )
         elif kind == "section_list":
+            # If the primary target also holds an editorial instruction, borrow styling
+            # from the first non-instruction example anchor so cloned rows stay body-styled.
+            style_proto_ref: _AnchorRef | None = None
+            first_anchor = str(targets[0].get("anchor") or "") if targets else ""
+            if first_anchor in instruction_anchor_ids:
+                for extra_id in extra_anchors:
+                    if extra_id not in instruction_anchor_ids and extra_id in anchors:
+                        style_proto_ref = anchors[extra_id]
+                        break
             _schedule_section_list(
                 targets=targets,
                 anchors=anchors,
@@ -710,6 +737,7 @@ def render_candidate_report(
                 dict_items=[item for item in value if isinstance(item, dict)],
                 allow_bold=allow_bold,
                 clones=clones,
+                style_proto_ref=style_proto_ref,
             )
         elif kind == "section_nested":
             _schedule_section_nested(
@@ -730,12 +758,14 @@ def render_candidate_report(
             )
             _schedule_delete(heading)
 
-    # 5. Execute all structural mutations in reverse document order (bottom-to-top)
+    # 5. Execute all structural mutations in reverse document order (bottom-to-top).
+    # With reverse=True, prio=1 runs BEFORE prio=0 at the same order_rank so clones
+    # execute while an overlapping instruction/prototype anchor is still attached.
     operations: list[tuple[int, int, Callable[[], None]]] = []
     for rank, fn in clones:
-        operations.append((rank, 0, fn))
+        operations.append((rank, 1, fn))
     for rank, xml_el in deletions.values():
-        operations.append((rank, 1, lambda _el=xml_el: _remove_xml_element(_el)))
+        operations.append((rank, 0, lambda _el=xml_el: _remove_xml_element(_el)))
 
     operations.sort(key=lambda op: (op[0], op[1]), reverse=True)
     for _rank, _prio, op_fn in operations:
