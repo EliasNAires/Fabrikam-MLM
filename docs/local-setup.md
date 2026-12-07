@@ -44,7 +44,9 @@ Environment behavior is strictly env-var driven—no `if dev:` branches in busin
 | `AZURE_STORAGE_ACCOUNT_URL` | *(unset)* | `https://<account>.blob.core.windows.net` | Managed Identity (`DefaultAzureCredential`) in Azure |
 | `AZURE_STORAGE_CONTAINER` | `fabrikam-files` | `fabrikam-files` | Private container for CVs, templates, and reports |
 | `MOCK_AI` | `true` | `false` | Uses local mock AI adapter instead of burning the 10k TPM quota |
+| `AI_PROFILE` | `azure` | `azure` | Selects `azure` (provisioned deployment) or `personal` (`PERSONAL_OPENAI_*` for local dev/eval isolation) when `MOCK_AI=false` |
 | `AZURE_OPENAI_*` / `OPENAI_TPM_LIMIT` | Placeholder / `10000` | Endpoint, Key Vault secret, deployment, TPM limit | Server-side Azure OpenAI `/responses` API (`store: false`) |
+| `PERSONAL_OPENAI_*` | Optional (local only) | *(unset)* | Personal `/responses` key/model/base URL used only when `MOCK_AI=false` and `AI_PROFILE=personal` |
 | `SESSION_SECRET` | Dev random string | Key Vault secret | Signs `HttpOnly` session cookies (`itsdangerous`) |
 | `COOKIE_SECURE` | `false` (HTTP) | `true` (HTTPS) | Cookie `Secure` attribute parity |
 | `BACKEND_URL` | `http://localhost:8000` | Internal Container App FQDN | Server-side Next.js → FastAPI proxy target |

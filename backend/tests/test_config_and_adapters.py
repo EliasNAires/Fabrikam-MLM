@@ -60,6 +60,30 @@ def test_ai_factory_returns_azure_client_when_mock_ai_disabled() -> None:
     settings = Settings(_env_file=None, **_base_env(MOCK_AI="false"))  # type: ignore[arg-type]
     client = create_ai_client(settings)
     assert isinstance(client, AzureOpenAIClient)
+    assert client._deployment == "EliasAires-EKQ7"
+
+
+def test_ai_profile_personal_switches_credentials_and_validates_key() -> None:
+    with pytest.raises(ValidationError, match="PERSONAL_OPENAI_API_KEY"):
+        Settings(
+            _env_file=None,
+            **_base_env(MOCK_AI="false", AI_PROFILE="personal", PERSONAL_OPENAI_API_KEY=""),
+        )  # type: ignore[arg-type]
+
+    settings = Settings(
+        _env_file=None,
+        **_base_env(
+            MOCK_AI="false",
+            AI_PROFILE="personal",
+            PERSONAL_OPENAI_API_KEY="sk-personal-test",
+            PERSONAL_OPENAI_MODEL="gpt-4.1-mini",
+            PERSONAL_OPENAI_BASE_URL="https://api.openai.com/v1",
+        ),
+    )  # type: ignore[arg-type]
+    client = create_ai_client(settings)
+    assert isinstance(client, AzureOpenAIClient)
+    assert client._deployment == "gpt-4.1-mini"
+    assert str(client._client.base_url).startswith("https://api.openai.com/v1")
 
 
 def test_blob_factory_uses_connection_string_for_azurite() -> None:

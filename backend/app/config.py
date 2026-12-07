@@ -1,10 +1,22 @@
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+AIProfile = Literal["azure", "personal"]
+
+
+@dataclass(frozen=True)
+class ActiveAIConfig:
+    base_url: str
+    api_key: str
+    model: str
+    tpm_limit: int
 
 
 class Settings(BaseSettings):
@@ -21,22 +33,51 @@ class Settings(BaseSettings):
     azure_storage_container: str = "fabrikam-files"
 
     mock_ai: bool = True
+    ai_profile: AIProfile = "azure"
+
     azure_openai_endpoint: str = ""
     azure_openai_api_key: str = ""
     azure_openai_deployment: str = "EliasAires-EKQ7"
     openai_tpm_limit: int = 10000
 
+    personal_openai_base_url: str = "https://api.openai.com/v1"
+    personal_openai_api_key: str = ""
+    personal_openai_model: str = "gpt-4.1-mini"
+    personal_openai_tpm_limit: int = 100000
+
     session_secret: str
     cookie_secure: bool = False
     seed_default_password: str = "fabrikam-dev"
 
+    def active_ai_config(self) -> ActiveAIConfig:
+        if self.ai_profile == "personal":
+            return ActiveAIConfig(
+                base_url=self.personal_openai_base_url,
+                api_key=self.personal_openai_api_key,
+                model=self.personal_openai_model,
+                tpm_limit=self.personal_openai_tpm_limit,
+            )
+        return ActiveAIConfig(
+            base_url=self.azure_openai_endpoint,
+            api_key=self.azure_openai_api_key,
+            model=self.azure_openai_deployment,
+            tpm_limit=self.openai_tpm_limit,
+        )
+
     @model_validator(mode="after")
     def _validate_ai_credentials(self) -> "Settings":
-        if not self.mock_ai and (
-            not self.azure_openai_endpoint or not self.azure_openai_api_key
-        ):
+        if self.mock_ai:
+            return self
+        if self.ai_profile == "personal":
+            if not self.personal_openai_api_key or not self.personal_openai_model:
+                raise ValueError(
+                    "PERSONAL_OPENAI_API_KEY and PERSONAL_OPENAI_MODEL are required when "
+                    "MOCK_AI=false and AI_PROFILE=personal."
+                )
+        elif not self.azure_openai_endpoint or not self.azure_openai_api_key:
             raise ValueError(
-                "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY are required when MOCK_AI=false."
+                "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY are required when "
+                "MOCK_AI=false and AI_PROFILE=azure."
             )
         return self
 

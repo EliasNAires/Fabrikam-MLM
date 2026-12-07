@@ -374,13 +374,14 @@ class AzureOpenAIClient:
         max_attempts: int = 3,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        self._deployment = settings.azure_openai_deployment
-        self._tpm_limit = settings.openai_tpm_limit
+        ai_cfg = settings.active_ai_config()
+        self._deployment = ai_cfg.model
+        self._tpm_limit = ai_cfg.tpm_limit
         self._max_attempts = max_attempts
         self._sleep = sleep
         self._client = AsyncOpenAI(
-            base_url=settings.azure_openai_endpoint,
-            api_key=settings.azure_openai_api_key,
+            base_url=ai_cfg.base_url,
+            api_key=ai_cfg.api_key,
             max_retries=0,
         )
 
