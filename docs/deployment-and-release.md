@@ -92,7 +92,7 @@ sequenceDiagram
 * **Idempotent Startup Bootstrap:** On Backend container start, `entrypoint.sh` executes:
   1. `alembic upgrade head` (applies schema migrations idempotently)
   2. `python -m app.services.seed` (seeds Consultant and Manager accounts if absent)
-  3. `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers`
+  3. `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log` (structured JSON request logs are emitted by FastAPI's ASGI middleware while skipping `/api/health` noise)
   Azure Container Apps startup/liveness probes check `/api/health` (`SELECT 1` on PostgreSQL + read-only Blob container verification via `get_container_properties()`) before shifting traffic to a new revision.
 * **HTTPS Cookies & Unbuffered SSE:** Production sets `COOKIE_SECURE=true` and `MOCK_AI=false`. Live batch updates stream through Azure's Envoy ingress and Next.js's dedicated SSE Route Handler (`/api/positions/[id]/events`) with `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, and 15-second `: ping` heartbeats to prevent proxy buffering or idle disconnects.
 * **Local Packaging Verification (`compose.prod.yaml`):** An optional Compose override (`docker compose -f compose.yaml -f compose.prod.yaml up --build`) validates both production Dockerfiles, `entrypoint.sh` migrations/seeding, and Next.js → FastAPI unbuffered SSE proxying locally before pushing images to ACR.
@@ -149,9 +149,9 @@ flowchart LR
     Health --> Live["Zero-Downtime Revision Swap"]
 ```
 
-* **Zero-Token CI Gate:** Every PR and push to `main` runs `uv run ruff check`, `uv run pytest`, `npm test`, and `npm run build` with `MOCK_AI=true` (real `pymupdf` and `python-docx` on synthetic in-memory PDFs; zero Azure OpenAI tokens consumed).
+* **Zero-Token CI Gate:** Every PR and push to `main` runs `uv run ruff check`, `uv run pytest` (with a PostgreSQL 16 service container so concurrency tests also execute), `npm test`, `npm run lint`, and `npm run build` with `MOCK_AI=true` (real `pymupdf` and `python-docx` on synthetic in-memory PDFs; zero Azure OpenAI tokens consumed).
 * **Path-Filtered CD:** Documentation-only changes (`docs/**`, `README.md`) skip Docker builds and deployments. Changes to `backend/**` or `frontend/**` rebuild and update only the affected Container App.
-* **Immutable SHA Tags & Rollback:** Images are tagged with `${{ github.sha }}` for exact commit traceability. Azure Container Apps boots the new revision, verifies `/api/health`, and shifts traffic automatically; if a logic issue appears after rollout, rolling back is a single revision activation in Azure or `git revert` on `main`.
+* **Immutable SHA Tags & Rollback:** Images are tagged with `${{ github.sha }}` for exact commit traceability. Azure Container Apps boots the new revision, verifies `/api/health`, and shifts traffic automatically; the CD workflow confirms `latestReadyRevisionName` matches `${{ github.sha }}` before running the public `GET /api/health` check. If a logic issue appears after rollout, rolling back is a single revision activation in Azure or `git revert` on `main`.
 * **Production Release-Window Evolution:** Once live consultants are onboarded, switching the CD trigger from `push: main` to release tags (`v*` / `hotfix-*`) deployed during low-activity hours prevents Backend container swaps from interrupting active in-memory CV batches.
 
 ---
