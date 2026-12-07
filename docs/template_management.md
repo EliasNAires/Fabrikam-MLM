@@ -70,7 +70,7 @@ The backend uses `python-docx` as a DOM-like XML walker (no Jinja2/templating sy
 Every paragraph or table cell in an uploaded `.docx` falls into one of five buckets:
 
 1. **Untouched Boilerplate** (logos, `"CONFIDENTIAL"`, disclaimers) — omitted from `TEMPLATE.schema`; renderer never mutates it.
-2. **Cover Metadata** (`Job Title`, `Hiring Company`, `Date`, `Prepared by`) — auto-filled at generation time; `date_format` (e.g., `2 November 2026` vs. `March 2025`) is stored in `TEMPLATE.schema`.
+2. **Cover / Header Metadata** (`Candidate Name` on cover/header, `Job Title`, `Hiring Company` including inline confidentiality notices, `Date`, `Prepared by`) — auto-filled at generation time; `date_format` (e.g., `2 November 2026` vs. `March 2025`, or `null` when no example date is present) is stored in `TEMPLATE.schema`.
 3. **CV Field** (scalar fields and repeating/nested list sections) — extracted from candidate CVs and populated using XML node cloning for lists. Extra example rows in lists are recorded for deletion at render time.
 4. **Manual Slot (`lock: "manual"`)** (e.g., `[Write your comments on the candidate here.]`) — skipped during CV extraction, locked in Review UI, kept verbatim in Word, and excluded from `REPORT.blank_fields`.
 5. **Generator Instruction** (e.g., *"oldest-first chronological order"*, *"bold the main degree"*) — saved as template-scoped rules for this version only, alongside their XML paragraph indices so the renderer strips them from the final report.
@@ -102,7 +102,8 @@ flowchart LR
 ```
 
 * **Bootstrap (empty DB):** When no Active template exists yet, both passes are skipped and all fields receive fresh keys and smart defaults.
-* **Zero-AI fast path:** If Pass 1 matches 100% of fields (e.g., styling-only update), Pass 2 is skipped.
+* **Zero-AI fast path:** If Pass 1 matches 100% of CV fields (e.g., styling-only update), Pass 2 is skipped.
+* **CV-field scope & `draft_key` matching:** Both passes match CV fields only (manual slots stay locked to `keep_placeholder` and never claim CV keys), and Pass 2 matches by `draft_key` so duplicate labels across different sections remain distinct.
 * **1:1 `key` uniqueness:** No two fields in the same schema may claim the same `key` (enforced in both prompt and Confirm validation).
 * **Label preservation:** Matching reuses only the internal `key` and `missing_policy`; the new template's visible label and `.docx` text are never overwritten.
 * **API surface:** Pass 2 uses `/responses` Structured Outputs (`"store": false`) rather than `/openai/v1/decisions`, which was verified unsupported (`400`) on the provisioned Azure deployment.
@@ -129,5 +130,5 @@ flowchart LR
 ## 6. Three-Track Verification Strategy
 
 1. **Track 1 — Automated Tests (`MOCK_AI=true`):** Deterministic mock parser behind the AI provider boundary; runs real `python-docx` validation and outline extraction to test draft lifecycle, Dismiss, locks, atomic switching, and `403` role boundaries in `uv run pytest`, `npm test`, and `npm run build`.
-2. **Track 2 — Pre-Task 6 Live Sanity Check (`MOCK_AI=false`):** Executed under personal API keys (protecting the provisioned 10k TPM quota) against both Fabrikam templates (`previous.docx` → `current.docx`), verifying anchor indices, `Marital status` → `Family status` matching, `contact`/`manual` locks, `date_format`, and instruction stripping.
+2. **Track 2 — Pre-Task 6 Live Sanity Check (`MOCK_AI=false`):** Executed via `AI_PROFILE=personal` (mirroring the provisioned model snapshot to protect the 10k TPM quota) or `AI_PROFILE=azure` against Fabrikam's template versions, verifying anchor indices, `Marital status` → `Family status` matching, `contact`/`manual` locks, `date_format`, and instruction stripping.
 3. **Track 3 — Post-Deploy Calibration & Precision Benchmark:** Evaluate parser precision/recall against synthetic unseen `.docx` templates (varied layouts, renamed labels, ambiguous boilerplate vs. instructions) to tune prompts and confidence cut-offs.

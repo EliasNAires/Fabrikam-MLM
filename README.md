@@ -2,7 +2,7 @@
 
 Internal web application for **Fabrikam Executive Search** that converts batches of candidate CVs (PDF) into formatted Word (`.docx`) candidate reports using Fabrikam's own Word templates—while allowing Managers to upload, review, and version templates without developer involvement.
 
-> **Project Status (Architecture & Spec Locked — Batch 1 Clarifications Incorporated):** Fabrikam's answers to Batch 1 clarifications (D1–D5) are incorporated into [`docs/functional-spec.md`](docs/functional-spec.md), [`docs/erd.md`](docs/erd.md), [`docs/sequence.md`](docs/sequence.md), and the Decision Log below. The System Architecture ([`docs/architecture.md`](docs/architecture.md)) and stack are finalized; application scaffolding and implementation are next.
+> **Project Status:** Architecture and specs are locked (Batch 1 clarifications D1–D5 incorporated). Local dev scaffolding, authentication/role separation, Position management, and Template Management & Versioning (including `.docx` outline parsing, two-pass matching, ephemeral drafts, and live `/responses` verification) are implemented; the CV extraction and `.docx` report rendering pipeline is next.
 
 ## 1. Overview (What This System Does)
 
