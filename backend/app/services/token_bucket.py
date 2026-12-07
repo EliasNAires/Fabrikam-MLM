@@ -61,12 +61,14 @@ class SlidingWindowTokenBucket:
         estimated_tokens: int,
         *,
         on_wait: Callable[[], Awaitable[None]] | None = None,
+        on_resume: Callable[[], Awaitable[None]] | None = None,
     ) -> TokenLease:
         needed = max(1, estimated_tokens)
         notified_wait = False
 
         while True:
             wait_seconds: float | None = None
+            acquired_lease: TokenLease | None = None
             async with self._lock:
                 now = self._clock()
                 self._prune_locked(now)
@@ -74,19 +76,25 @@ class SlidingWindowTokenBucket:
 
                 # Allow if fits within TPM limit, or if bucket is completely empty (avoid deadlock).
                 if used == 0 or used + needed <= self._tpm_limit:
-                    lease = TokenLease(lease_id=self._next_id, timestamp=now, tokens=needed)
+                    acquired_lease = TokenLease(
+                        lease_id=self._next_id, timestamp=now, tokens=needed
+                    )
                     self._next_id += 1
-                    self._entries.append(lease)
-                    return lease
+                    self._entries.append(acquired_lease)
+                else:
+                    oldest = self._entries[0]
+                    wait_seconds = max(0.0, (oldest.timestamp + self._window_seconds) - now)
 
-                oldest = self._entries[0]
-                wait_seconds = max(0.0, (oldest.timestamp + self._window_seconds) - now)
+            if acquired_lease is not None:
+                if notified_wait and on_resume is not None:
+                    await on_resume()
+                return acquired_lease
 
             if not notified_wait and on_wait is not None:
                 notified_wait = True
                 await on_wait()
 
-            await self._sleep(wait_seconds if wait_seconds > 0 else 0.05)
+            await self._sleep(wait_seconds if wait_seconds and wait_seconds > 0 else 0.05)
 
     async def reconcile(self, lease: TokenLease, *, actual_tokens: int) -> None:
         adjusted = max(0, actual_tokens)

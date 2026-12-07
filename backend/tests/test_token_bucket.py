@@ -60,14 +60,16 @@ async def test_waits_for_window_expiry_and_triggers_on_wait_when_full() -> None:
     await bucket.acquire(7_000)
     clock.now = 115.0
 
-    wait_calls = 0
+    events: list[str] = []
 
     async def on_wait() -> None:
-        nonlocal wait_calls
-        wait_calls += 1
+        events.append("wait")
 
-    lease2 = await bucket.acquire(5_000, on_wait=on_wait)
-    assert wait_calls == 1
+    async def on_resume() -> None:
+        events.append("resume")
+
+    lease2 = await bucket.acquire(5_000, on_wait=on_wait, on_resume=on_resume)
+    assert events == ["wait", "resume"]
     assert clock.sleeps == [pytest.approx(45.0)]
     assert clock.now == pytest.approx(160.0)
     assert bucket.used_tokens() == 5_000

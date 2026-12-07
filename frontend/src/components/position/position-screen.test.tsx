@@ -177,7 +177,7 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     window.dispatchEvent(beforeUnloadCleared);
     expect(beforeUnloadCleared.defaultPrevented).toBe(false);
 
-    // SSE reconnect triggers a GET /api/positions/{id} re-sync (Amendment 11)
+    // SSE reconnect triggers a GET /api/positions/{id} re-sync
     const callsBeforeReconnect = mocks.getPosition.mock.calls.length;
     act(() => {
       triggerReconnect?.();

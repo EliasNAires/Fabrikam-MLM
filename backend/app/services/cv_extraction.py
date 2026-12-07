@@ -212,8 +212,9 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
 
     if has_bold:
         lines.append(
-            "- Because this template includes a bolding instruction, set `is_primary: true` on the "
-            "primary/most important education entry and `false` on all other entries."
+            "- Because this template includes a bolding instruction, set `is_primary: true` on "
+            "the primary/most important entry in the section targeted by that instruction, and "
+            "`false` on all other entries."
         )
     else:
         lines.append("- Set `is_primary: false` on all section_list entries.")
@@ -233,11 +234,16 @@ async def _call_ai_paced(
     schema: dict[str, Any],
     max_output_tokens: int,
     on_wait: Callable[[], Awaitable[None]] | None,
+    on_resume: Callable[[], Awaitable[None]] | None,
 ) -> StructuredAIResult:
     estimated_in = estimate_input_tokens(instructions + "\n" + input_text, len(input_images))
     lease = None
     if token_bucket is not None:
-        lease = await token_bucket.acquire(estimated_in + max_output_tokens, on_wait=on_wait)
+        lease = await token_bucket.acquire(
+            estimated_in + max_output_tokens,
+            on_wait=on_wait,
+            on_resume=on_resume,
+        )
 
     try:
         if hasattr(ai_client, "generate_structured_with_usage"):
@@ -273,6 +279,7 @@ async def classify_cv(
     ai_client: Any,
     token_bucket: SlidingWindowTokenBucket | None = None,
     on_wait: Callable[[], Awaitable[None]] | None = None,
+    on_resume: Callable[[], Awaitable[None]] | None = None,
 ) -> CvClassificationResult:
     """Call 1: Lightweight CV + English classification using first ~2,000 chars or Page 1 only."""
     if payload.mode == "vision":
@@ -296,6 +303,7 @@ async def classify_cv(
         schema=CLASSIFY_JSON_SCHEMA,
         max_output_tokens=max_tokens,
         on_wait=on_wait,
+        on_resume=on_resume,
     )
     data = result.data
     return CvClassificationResult(
@@ -313,6 +321,7 @@ async def extract_cv_fields(
     ai_client: Any,
     token_bucket: SlidingWindowTokenBucket | None = None,
     on_wait: Callable[[], Awaitable[None]] | None = None,
+    on_resume: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """Call 2: Dynamic structured extraction matching TEMPLATE.schema + core headline fields."""
     schema = build_extraction_schema(template_schema)
@@ -337,5 +346,6 @@ async def extract_cv_fields(
         schema=schema,
         max_output_tokens=EXTRACT_MAX_OUTPUT_TOKENS,
         on_wait=on_wait,
+        on_resume=on_resume,
     )
     return result.data

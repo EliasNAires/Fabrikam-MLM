@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -14,7 +14,7 @@ from app.adapters.blob import delete_blob, download_blob, upload_blob
 from app.adapters.db import get_db_session, get_session_factory
 from app.api.deps import get_current_user, require_manager
 from app.config import Settings, get_settings
-from app.models import Candidate, Position, Template, User
+from app.models import Candidate, Position, Report, Template, User
 from app.services.cv_pipeline import (
     BUSY_REPORT_STATUSES,
     DOCX_CONTENT_TYPE,
@@ -193,7 +193,7 @@ async def upload_candidate_cvs(
 
     await _require_position(db, position_id)
     active_template = await _require_active_template(db)
-    # Snapshot Active template_id once for the entire batch (Amendment 5)
+    # Snapshot Active template_id once for the entire batch so mid-batch switches stay consistent.
     snapshot_template_id = active_template.id
 
     accepted: list[str] = []
@@ -285,14 +285,23 @@ async def regenerate_candidate_report(
     candidate = await _require_candidate_with_report(db, position_id, candidate_id)
     assert candidate.report is not None
 
-    if candidate.report.status in BUSY_REPORT_STATUSES:
+    # Atomic conditional status transition prevents concurrent worker races (TOCTOU).
+    claim_stmt = (
+        update(Report)
+        .where(
+            Report.candidate_id == candidate.id,
+            Report.status.notin_(BUSY_REPORT_STATUSES),
+        )
+        .values(status="queued")
+    )
+    claim_result = await db.execute(claim_stmt)
+    if (claim_result.rowcount or 0) == 0:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This report is already regenerating.",
         )
-
-    candidate.report.status = "queued"
     await db.commit()
+    await db.refresh(candidate.report)
 
     event_hub.publish_report_event(
         position_id=position_id,
@@ -345,14 +354,25 @@ async def bulk_regenerate_reports(
     for candidate in candidates:
         if candidate.report is None:
             continue
-        if candidate.report.status in BUSY_REPORT_STATUSES:
+        claim_stmt = (
+            update(Report)
+            .where(
+                Report.candidate_id == candidate.id,
+                Report.status.notin_(BUSY_REPORT_STATUSES),
+            )
+            .values(status="queued")
+        )
+        claim_result = await db.execute(claim_stmt)
+        if (claim_result.rowcount or 0) == 0:
             skipped_ids.append(candidate.id)
             continue
-        candidate.report.status = "queued"
         queued_ids.append(candidate.id)
 
     if queued_ids:
         await db.commit()
+        for candidate in candidates:
+            if candidate.id in queued_ids and candidate.report is not None:
+                await db.refresh(candidate.report)
         for cid in queued_ids:
             event_hub.publish_report_event(
                 position_id=position_id,
@@ -391,12 +411,6 @@ async def replace_candidate_cv(
     candidate = await _require_candidate_with_report(db, position_id, candidate_id)
     assert candidate.report is not None
 
-    if candidate.report.status in BUSY_REPORT_STATUSES:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This candidate's report is already regenerating.",
-        )
-
     file_name = file.filename or "candidate.pdf"
     pdf_bytes = await file.read()
     try:
@@ -407,8 +421,22 @@ async def replace_candidate_cv(
             detail=exc.message,
         ) from exc
 
-    candidate.report.status = "queued"
+    claim_stmt = (
+        update(Report)
+        .where(
+            Report.candidate_id == candidate.id,
+            Report.status.notin_(BUSY_REPORT_STATUSES),
+        )
+        .values(status="queued")
+    )
+    claim_result = await db.execute(claim_stmt)
+    if (claim_result.rowcount or 0) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This candidate's report is already regenerating.",
+        )
     await db.commit()
+    await db.refresh(candidate.report)
 
     event_hub.publish_report_event(
         position_id=position_id,

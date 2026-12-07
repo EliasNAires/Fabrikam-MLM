@@ -1,9 +1,10 @@
 import copy
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
-from typing import Any
+from typing import Any, Literal
 
 from docx import Document
 from docx.table import Table, _Cell, _Row
@@ -25,6 +26,8 @@ _HUMAN_DATE_TOKEN_MAP = {
     "D": "%-d",
 }
 
+AnchorKind = Literal["paragraph", "table_cell", "header_paragraph", "footer_paragraph"]
+
 
 @dataclass(frozen=True)
 class RenderedReport:
@@ -36,7 +39,7 @@ class RenderedReport:
 class _AnchorRef:
     anchor: str
     order_rank: int
-    kind: str  # "paragraph" | "table_cell" | "header_paragraph" | "footer_paragraph"
+    kind: AnchorKind
     paragraph: Paragraph | None = None
     cell: _Cell | None = None
     row: _Row | None = None
@@ -265,16 +268,20 @@ def _remove_xml_element(element: Any) -> None:
         parent.remove(element)
 
 
-def _format_section_list_text(item: dict[str, Any], *, use_tab: bool) -> tuple[str, str]:
+def _extract_section_list_parts(item: dict[str, Any]) -> tuple[str, str]:
     period = str(item.get("period") or "").strip()
     title = str(item.get("title") or "").strip()
     details = str(item.get("details") or "").strip()
     desc = f"{title}, {details}" if title and details else (title or details)
-    if use_tab:
-        combined = f"{period}\t{desc}" if period else desc
-    else:
-        combined = f"{period} — {desc}" if period and desc else (desc or period)
-    return period, desc if desc else combined
+    return period, desc
+
+
+def _join_period_desc(period: str, desc: str, *, use_tab: bool) -> str:
+    if use_tab and period:
+        return f"{period}\t{desc}" if desc else period
+    if period and desc:
+        return f"{period} — {desc}"
+    return desc or period
 
 
 def _clone_paragraph_after(
@@ -312,11 +319,7 @@ def _clone_row_after(
         _set_cell_text(seen[0], left_text, bold=bold)
         _set_cell_text(seen[1], right_text, bold=bold)
     elif seen:
-        combined = (
-            f"{left_text} — {right_text}"
-            if left_text and right_text
-            else (right_text or left_text)
-        )
+        combined = _join_period_desc(left_text, right_text, use_tab=False)
         _set_cell_text(seen[0], combined, bold=bold)
     anchor_tr.addnext(cloned_tr)
     return cloned_tr
@@ -348,6 +351,199 @@ def _is_missing_value(value: Any) -> bool:
     if isinstance(value, list):
         return len(value) == 0
     return False
+
+
+def _schedule_scalar_list(
+    *,
+    targets: list[dict[str, Any]],
+    anchors: dict[str, _AnchorRef],
+    label: str,
+    items: list[str],
+    clones: list[tuple[int, Callable[[], None]]],
+) -> None:
+    joined = ", ".join(items)
+    for target in targets:
+        ref = anchors.get(str(target.get("anchor") or ""))
+        if ref is None:
+            continue
+        pattern = str(target.get("fill_pattern") or "whole_line")
+        if pattern in ("label_value", "table_cell", "inline"):
+            _apply_scalar_target(
+                ref,
+                fill_pattern=pattern,
+                placeholder=target.get("placeholder"),
+                label=label,
+                value=joined,
+            )
+        elif ref.paragraph is not None:
+            proto_p = ref.paragraph._p
+            is_heading_only = normalize_label(ref.paragraph.text) == normalize_label(label)
+
+            def _do_clone(
+                _proto: Any = proto_p,
+                _items: list[str] = items,
+                _keep_proto: bool = is_heading_only,
+            ) -> None:
+                cursor = _proto
+                for item_text in _items:
+                    cursor = _clone_paragraph_after(
+                        cursor,
+                        _proto,
+                        item_text,
+                        bold=False if _keep_proto else None,
+                    )
+                if not _keep_proto:
+                    _remove_xml_element(_proto)
+
+            clones.append((ref.order_rank, _do_clone))
+
+
+def _schedule_section_list(
+    *,
+    targets: list[dict[str, Any]],
+    anchors: dict[str, _AnchorRef],
+    label: str,
+    dict_items: list[dict[str, Any]],
+    allow_bold: bool,
+    clones: list[tuple[int, Callable[[], None]]],
+) -> None:
+    for target in targets:
+        ref = anchors.get(str(target.get("anchor") or ""))
+        if ref is None:
+            continue
+        if ref.row is not None and ref.table is not None:
+            proto_tr = ref.row._tr
+            tbl = ref.table
+
+            def _do_clone_table(
+                _proto_tr: Any = proto_tr,
+                _tbl: Table = tbl,
+                _items: list[dict[str, Any]] = dict_items,
+            ) -> None:
+                cursor = _proto_tr
+                for item in _items:
+                    period, desc = _extract_section_list_parts(item)
+                    bold_override = True if (allow_bold and item.get("is_primary")) else None
+                    cursor = _clone_row_after(
+                        cursor, _proto_tr, _tbl, period, desc, bold=bold_override
+                    )
+                _remove_xml_element(_proto_tr)
+
+            clones.append((ref.order_rank, _do_clone_table))
+        elif ref.paragraph is not None:
+            proto_p = ref.paragraph._p
+            use_tab = "\t" in ref.paragraph.text
+            is_heading_only = normalize_label(ref.paragraph.text) == normalize_label(label)
+
+            def _do_clone_para(
+                _proto: Any = proto_p,
+                _items: list[dict[str, Any]] = dict_items,
+                _use_tab: bool = use_tab,
+                _keep_proto: bool = is_heading_only,
+            ) -> None:
+                cursor = _proto
+                for item in _items:
+                    period, desc = _extract_section_list_parts(item)
+                    line = _join_period_desc(period, desc, use_tab=_use_tab)
+                    if allow_bold and item.get("is_primary"):
+                        bold_override: bool | None = True
+                    elif _keep_proto:
+                        bold_override = False
+                    else:
+                        bold_override = None
+                    cursor = _clone_paragraph_after(cursor, _proto, line, bold=bold_override)
+                if not _keep_proto:
+                    _remove_xml_element(_proto)
+
+            clones.append((ref.order_rank, _do_clone_para))
+
+
+def _schedule_section_nested(
+    *,
+    targets: list[dict[str, Any]],
+    anchors: dict[str, _AnchorRef],
+    label: str,
+    companies: list[dict[str, Any]],
+    clones: list[tuple[int, Callable[[], None]]],
+) -> None:
+    for target in targets:
+        ref = anchors.get(str(target.get("anchor") or ""))
+        if ref is None:
+            continue
+        if ref.row is not None and ref.table is not None:
+            proto_tr = ref.row._tr
+            tbl = ref.table
+
+            def _do_clone_table(
+                _proto_tr: Any = proto_tr,
+                _tbl: Table = tbl,
+                _companies: list[dict[str, Any]] = companies,
+            ) -> None:
+                cursor = _proto_tr
+                for comp in _companies:
+                    comp_name = str(comp.get("company") or "").strip()
+                    comp_period = str(comp.get("company_period") or "").strip()
+                    comp_desc = str(comp.get("company_description") or "").strip()
+                    right_header = f"{comp_name} — {comp_desc}" if comp_desc else comp_name
+                    cursor = _clone_row_after(
+                        cursor, _proto_tr, _tbl, comp_period, right_header, bold=True
+                    )
+                    for role in comp.get("roles") or []:
+                        if not isinstance(role, dict):
+                            continue
+                        r_period = str(role.get("period") or "").strip()
+                        r_title = str(role.get("title") or "").strip()
+                        highlights = [
+                            str(h).strip()
+                            for h in (role.get("highlights") or [])
+                            if str(h).strip()
+                        ]
+                        r_body = "\n".join([r_title, *(f"• {h}" for h in highlights)])
+                        cursor = _clone_row_after(
+                            cursor, _proto_tr, _tbl, r_period, r_body, bold=False
+                        )
+                _remove_xml_element(_proto_tr)
+
+            clones.append((ref.order_rank, _do_clone_table))
+        elif ref.paragraph is not None:
+            proto_p = ref.paragraph._p
+            use_tab = "\t" in ref.paragraph.text
+            is_heading_only = normalize_label(ref.paragraph.text) == normalize_label(label)
+
+            def _do_clone_para(
+                _proto: Any = proto_p,
+                _companies: list[dict[str, Any]] = companies,
+                _use_tab: bool = use_tab,
+                _keep_proto: bool = is_heading_only,
+            ) -> None:
+                cursor = _proto
+                for comp in _companies:
+                    comp_name = str(comp.get("company") or "").strip()
+                    comp_period = str(comp.get("company_period") or "").strip()
+                    comp_desc = str(comp.get("company_description") or "").strip()
+                    header_line = _join_period_desc(comp_period, comp_name, use_tab=_use_tab)
+                    if header_line:
+                        cursor = _clone_paragraph_after(cursor, _proto, header_line, bold=True)
+                    if comp_desc:
+                        cursor = _clone_paragraph_after(cursor, _proto, comp_desc, bold=False)
+                    for role in comp.get("roles") or []:
+                        if not isinstance(role, dict):
+                            continue
+                        r_period = str(role.get("period") or "").strip()
+                        r_title = str(role.get("title") or "").strip()
+                        role_line = _join_period_desc(r_period, r_title, use_tab=_use_tab)
+                        if role_line:
+                            cursor = _clone_paragraph_after(cursor, _proto, role_line, bold=False)
+                        for highlight in role.get("highlights") or []:
+                            h_text = str(highlight).strip()
+                            if h_text:
+                                cursor = _clone_paragraph_after(
+                                    cursor, _proto, f"• {h_text}", bold=False
+                                )
+                if not _keep_proto:
+                    _remove_xml_element(_proto)
+
+            clones.append((ref.order_rank, _do_clone_para))
 
 
 def render_candidate_report(
@@ -392,17 +588,14 @@ def render_candidate_report(
             value=cover_values[kind],
         )
 
-    # Structural operations queued with order_rank and executed bottom-to-top (Amendment 7)
-    deletions: dict[int, tuple[int, Any]] = {}  # id(xml_el) -> (order_rank, xml_el)
-    clones: list[tuple[int, Any]] = []  # (order_rank, callable)
+    # Structural operations queued with order_rank and executed bottom-to-top.
+    deletions: dict[int, tuple[int, Any]] = {}
+    clones: list[tuple[int, Callable[[], None]]] = []
     blank_fields: list[str] = []
 
     def _schedule_delete(ref: _AnchorRef | None) -> None:
-        if ref is None:
-            return
-        el = ref.structural_element
-        if el is not None:
-            deletions[id(el)] = (ref.order_rank, el)
+        if ref is not None and ref.structural_element is not None:
+            deletions[id(ref.structural_element)] = (ref.order_rank, ref.structural_element)
 
     def _record_blank(label: str) -> None:
         if label and label not in blank_fields:
@@ -415,7 +608,6 @@ def render_candidate_report(
         for anchor_id in inst.get("anchors") or []:
             _schedule_delete(anchors.get(str(anchor_id)))
 
-    # Track per-section presence so sections where every field was removed also drop their heading
     section_kept_count: dict[str, int] = {}
     section_removed_min_rank: dict[str, int] = {}
 
@@ -432,21 +624,16 @@ def render_candidate_report(
         targets = [t for t in (field.get("targets") or []) if isinstance(t, dict)]
         extra_anchors = [str(a) for a in (field.get("extra_example_anchors") or [])]
 
-        # Manual slots: preserve 100% verbatim and exclude from blank_fields
         if lock == "manual" or missing_policy == "keep_placeholder":
             if section:
                 section_kept_count[section] = section_kept_count.get(section, 0) + 1
             continue
 
-        # Always delete extra example rows recorded during template parsing
         for extra_id in extra_anchors:
             _schedule_delete(anchors.get(extra_id))
 
-        key = str(field.get("key") or "")
-        value = field_values.get(key)
-        is_missing = _is_missing_value(value)
-
-        if is_missing:
+        value = field_values.get(str(field.get("key") or ""))
+        if _is_missing_value(value):
             effective_policy = "leave_blank" if lock == "contact" else missing_policy
             if effective_policy == "remove_line":
                 min_rank: int | None = None
@@ -476,30 +663,22 @@ def render_candidate_report(
                     ref = anchors.get(str(target.get("anchor") or ""))
                     if ref is None:
                         continue
-                    if kind in ("section_list", "section_nested"):
-                        is_heading = ref.paragraph is not None and (
-                            normalize_label(ref.paragraph.text) == normalize_label(label)
-                        )
-                        if is_heading:
-                            continue
-                        _apply_scalar_target(
-                            ref,
-                            fill_pattern=str(target.get("fill_pattern") or "whole_line"),
-                            placeholder=target.get("placeholder"),
-                            label=label,
-                            value="",
-                        )
-                    else:
-                        _apply_scalar_target(
-                            ref,
-                            fill_pattern=str(target.get("fill_pattern") or "whole_line"),
-                            placeholder=target.get("placeholder"),
-                            label=label,
-                            value="",
-                        )
+                    is_heading = (
+                        kind in ("list", "section_list", "section_nested")
+                        and ref.paragraph is not None
+                        and normalize_label(ref.paragraph.text) == normalize_label(label)
+                    )
+                    if is_heading:
+                        continue
+                    _apply_scalar_target(
+                        ref,
+                        fill_pattern=str(target.get("fill_pattern") or "whole_line"),
+                        placeholder=target.get("placeholder"),
+                        label=label,
+                        value="",
+                    )
             continue
 
-        # Populated field
         if section:
             section_kept_count[section] = section_kept_count.get(section, 0) + 1
 
@@ -507,219 +686,41 @@ def render_candidate_report(
             text_value = str(value).strip()
             for target in targets:
                 ref = anchors.get(str(target.get("anchor") or ""))
-                if ref is None:
-                    continue
-                _apply_scalar_target(
-                    ref,
-                    fill_pattern=str(target.get("fill_pattern") or "whole_line"),
-                    placeholder=target.get("placeholder"),
-                    label=label,
-                    value=text_value,
-                )
-
-        elif kind == "list":
-            items = [str(v).strip() for v in value if str(v).strip()]
-            joined = ", ".join(items)
-            for target in targets:
-                ref = anchors.get(str(target.get("anchor") or ""))
-                if ref is None:
-                    continue
-                pattern = str(target.get("fill_pattern") or "whole_line")
-                if pattern in ("label_value", "table_cell", "inline"):
+                if ref is not None:
                     _apply_scalar_target(
                         ref,
-                        fill_pattern=pattern,
+                        fill_pattern=str(target.get("fill_pattern") or "whole_line"),
                         placeholder=target.get("placeholder"),
                         label=label,
-                        value=joined,
+                        value=text_value,
                     )
-                elif ref.paragraph is not None:
-                    proto_p = ref.paragraph._p
-                    is_heading_only = normalize_label(ref.paragraph.text) == normalize_label(label)
-
-                    def _do_clone_list(
-                        _proto: Any = proto_p,
-                        _items: list[str] = items,
-                        _keep_proto: bool = is_heading_only,
-                    ) -> None:
-                        cursor = _proto
-                        for item_text in _items:
-                            cursor = _clone_paragraph_after(
-                                cursor,
-                                _proto,
-                                item_text,
-                                bold=False if _keep_proto else None,
-                            )
-                        if not _keep_proto:
-                            _remove_xml_element(_proto)
-
-                    clones.append((ref.order_rank, _do_clone_list))
-
+        elif kind == "list":
+            _schedule_scalar_list(
+                targets=targets,
+                anchors=anchors,
+                label=label,
+                items=[str(v).strip() for v in value if str(v).strip()],
+                clones=clones,
+            )
         elif kind == "section_list":
-            dict_items = [item for item in value if isinstance(item, dict)]
-            for target in targets:
-                ref = anchors.get(str(target.get("anchor") or ""))
-                if ref is None:
-                    continue
-                if ref.row is not None and ref.table is not None:
-                    proto_tr = ref.row._tr
-                    tbl = ref.table
-
-                    def _do_clone_sec_table(
-                        _proto_tr: Any = proto_tr,
-                        _tbl: Table = tbl,
-                        _items: list[dict[str, Any]] = dict_items,
-                    ) -> None:
-                        cursor = _proto_tr
-                        for item in _items:
-                            period, desc = _format_section_list_text(item, use_tab=False)
-                            is_bold = bool(allow_bold and item.get("is_primary"))
-                            cursor = _clone_row_after(
-                                cursor,
-                                _proto_tr,
-                                _tbl,
-                                period,
-                                desc,
-                                bold=is_bold,
-                            )
-                        _remove_xml_element(_proto_tr)
-
-                    clones.append((ref.order_rank, _do_clone_sec_table))
-                elif ref.paragraph is not None:
-                    proto_p = ref.paragraph._p
-                    use_tab = "\t" in ref.paragraph.text
-                    is_heading_only = normalize_label(ref.paragraph.text) == normalize_label(label)
-
-                    def _do_clone_sec_para(
-                        _proto: Any = proto_p,
-                        _items: list[dict[str, Any]] = dict_items,
-                        _use_tab: bool = use_tab,
-                        _keep_proto: bool = is_heading_only,
-                    ) -> None:
-                        cursor = _proto
-                        for item in _items:
-                            period, desc = _format_section_list_text(item, use_tab=_use_tab)
-                            if _use_tab and period:
-                                line = f"{period}\t{desc}"
-                            elif period and desc:
-                                line = f"{period} — {desc}"
-                            else:
-                                line = desc or period
-                            is_bold = bool(allow_bold and item.get("is_primary"))
-                            cursor = _clone_paragraph_after(cursor, _proto, line, bold=is_bold)
-                        if not _keep_proto:
-                            _remove_xml_element(_proto)
-
-                    clones.append((ref.order_rank, _do_clone_sec_para))
-
+            _schedule_section_list(
+                targets=targets,
+                anchors=anchors,
+                label=label,
+                dict_items=[item for item in value if isinstance(item, dict)],
+                allow_bold=allow_bold,
+                clones=clones,
+            )
         elif kind == "section_nested":
-            companies = [c for c in value if isinstance(c, dict)]
-            for target in targets:
-                ref = anchors.get(str(target.get("anchor") or ""))
-                if ref is None:
-                    continue
-                if ref.row is not None and ref.table is not None:
-                    proto_tr = ref.row._tr
-                    tbl = ref.table
+            _schedule_section_nested(
+                targets=targets,
+                anchors=anchors,
+                label=label,
+                companies=[c for c in value if isinstance(c, dict)],
+                clones=clones,
+            )
 
-                    def _do_clone_nested_table(
-                        _proto_tr: Any = proto_tr,
-                        _tbl: Table = tbl,
-                        _companies: list[dict[str, Any]] = companies,
-                    ) -> None:
-                        cursor = _proto_tr
-                        for comp in _companies:
-                            comp_name = str(comp.get("company") or "").strip()
-                            comp_period = str(comp.get("company_period") or "").strip()
-                            comp_desc = str(comp.get("company_description") or "").strip()
-                            right_header = f"{comp_name} — {comp_desc}" if comp_desc else comp_name
-                            cursor = _clone_row_after(
-                                cursor,
-                                _proto_tr,
-                                _tbl,
-                                comp_period,
-                                right_header,
-                                bold=True,
-                            )
-                            for role in comp.get("roles") or []:
-                                if not isinstance(role, dict):
-                                    continue
-                                r_period = str(role.get("period") or "").strip()
-                                r_title = str(role.get("title") or "").strip()
-                                highlights = [
-                                    str(h).strip()
-                                    for h in (role.get("highlights") or [])
-                                    if str(h).strip()
-                                ]
-                                r_body = "\n".join([r_title, *(f"• {h}" for h in highlights)])
-                                cursor = _clone_row_after(
-                                    cursor,
-                                    _proto_tr,
-                                    _tbl,
-                                    r_period,
-                                    r_body,
-                                    bold=False,
-                                )
-                        _remove_xml_element(_proto_tr)
-
-                    clones.append((ref.order_rank, _do_clone_nested_table))
-                elif ref.paragraph is not None:
-                    proto_p = ref.paragraph._p
-                    use_tab = "\t" in ref.paragraph.text
-                    is_heading_only = normalize_label(ref.paragraph.text) == normalize_label(label)
-
-                    def _do_clone_nested_para(
-                        _proto: Any = proto_p,
-                        _companies: list[dict[str, Any]] = companies,
-                        _use_tab: bool = use_tab,
-                        _keep_proto: bool = is_heading_only,
-                    ) -> None:
-                        cursor = _proto
-                        for comp in _companies:
-                            comp_name = str(comp.get("company") or "").strip()
-                            comp_period = str(comp.get("company_period") or "").strip()
-                            comp_desc = str(comp.get("company_description") or "").strip()
-                            if _use_tab and comp_period:
-                                header_line = f"{comp_period}\t{comp_name}"
-                            elif comp_period:
-                                header_line = f"{comp_period} — {comp_name}"
-                            else:
-                                header_line = comp_name
-                            if header_line:
-                                cursor = _clone_paragraph_after(
-                                    cursor, _proto, header_line, bold=True
-                                )
-                            if comp_desc:
-                                cursor = _clone_paragraph_after(
-                                    cursor, _proto, comp_desc, bold=False
-                                )
-                            for role in comp.get("roles") or []:
-                                if not isinstance(role, dict):
-                                    continue
-                                r_period = str(role.get("period") or "").strip()
-                                r_title = str(role.get("title") or "").strip()
-                                if _use_tab and r_period:
-                                    role_line = f"{r_period}\t{r_title}"
-                                elif r_period:
-                                    role_line = f"{r_period} — {r_title}"
-                                else:
-                                    role_line = r_title
-                                if role_line:
-                                    cursor = _clone_paragraph_after(
-                                        cursor, _proto, role_line, bold=False
-                                    )
-                                for highlight in role.get("highlights") or []:
-                                    h_text = str(highlight).strip()
-                                    if h_text:
-                                        cursor = _clone_paragraph_after(
-                                            cursor, _proto, f"• {h_text}", bold=False
-                                        )
-                        if not _keep_proto:
-                            _remove_xml_element(_proto)
-
-                    clones.append((ref.order_rank, _do_clone_nested_para))
-
-    # 4. Drop headings of scalar sections where every single field was removed (FR-13 Edge Case #7)
+    # 4. Drop headings of scalar sections where every single field was removed (FR-13)
     for section_name, min_rank in section_removed_min_rank.items():
         if section_kept_count.get(section_name, 0) == 0:
             heading = _find_section_heading_above(
@@ -729,9 +730,8 @@ def render_candidate_report(
             )
             _schedule_delete(heading)
 
-    # 5. Execute all structural mutations in strictly reverse document order (bottom-to-top)
-    operations: list[tuple[int, int, Any]] = []
-    # For same rank, run clones before deletions (though distinct elements have distinct ranks)
+    # 5. Execute all structural mutations in reverse document order (bottom-to-top)
+    operations: list[tuple[int, int, Callable[[], None]]] = []
     for rank, fn in clones:
         operations.append((rank, 0, fn))
     for rank, xml_el in deletions.values():
@@ -741,7 +741,6 @@ def render_candidate_report(
     for _rank, _prio, op_fn in operations:
         op_fn()
 
-    # Clean up any tables whose rows were completely removed
     for tbl in list(document.tables):
         if len(tbl.rows) == 0:
             _remove_xml_element(tbl._tbl)

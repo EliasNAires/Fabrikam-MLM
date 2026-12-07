@@ -555,3 +555,88 @@ def test_clones_table_rows_for_repeating_sections_and_removes_empty_scalar_secti
     assert out_doc.tables[0].rows[1].cells[0].text == "2010"
     assert "ETH" in out_doc.tables[0].rows[1].cells[1].text
 
+
+def test_preserves_prototype_bold_and_heading_only_blank_list_anchor() -> None:
+    doc = Document()
+    p_heading = doc.add_paragraph("Languages")
+    p_heading.runs[0].bold = True
+    p_proto = doc.add_paragraph()
+    r_proto = p_proto.add_run("2010\tExample Entry")
+    r_proto.bold = True
+
+    schema: dict[str, Any] = {
+        "date_format": None,
+        "cover_metadata": [],
+        "fields": [
+            {
+                "key": "languages",
+                "label": "Languages",
+                "kind": "list",
+                "kind_label": "List",
+                "section": "Languages",
+                "targets": [
+                    {
+                        "anchor": "p0",
+                        "label_anchor": None,
+                        "fill_pattern": "whole_line",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "missing_policy": "leave_blank",
+            },
+            {
+                "key": "awards",
+                "label": "Awards",
+                "kind": "section_list",
+                "kind_label": "Section · list",
+                "section": "Awards",
+                "targets": [
+                    {
+                        "anchor": "p1",
+                        "label_anchor": None,
+                        "fill_pattern": "whole_line",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "missing_policy": "leave_blank",
+            },
+        ],
+        "instructions": [],
+    }
+
+    rendered = render_candidate_report(
+        template_docx_bytes=_save_doc(doc),
+        template_schema=schema,
+        extracted_data={
+            "full_name": "Nora Lind",
+            "current_role": None,
+            "current_company": None,
+            "fields": {
+                "languages": [],
+                "awards": [
+                    {
+                        "period": "2024",
+                        "title": "CFO of the Year",
+                        "details": None,
+                        "is_primary": False,
+                    }
+                ],
+            },
+        },
+        job_title="CFO",
+        hiring_company="Acme",
+        prepared_by_email="mgr@fabrikam.example",
+        generated_at=datetime(2026, 12, 6, 14, 0, tzinfo=UTC),
+    )
+
+    assert rendered.blank_fields == ("Languages",)
+    out_doc = Document(BytesIO(rendered.docx_bytes))
+    assert out_doc.paragraphs[0].text == "Languages"
+    award_para = next(p for p in out_doc.paragraphs if "CFO of the Year" in p.text)
+    assert award_para.runs[0].bold is True
+
+

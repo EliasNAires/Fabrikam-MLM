@@ -474,11 +474,12 @@ describe("frontend data seam (CV pipeline, regeneration, deletion & SSE)", () =>
     ).rejects.toBeInstanceOf(SessionExpiredError);
   });
 
-  it("regenerateReports hits single endpoint for 1 candidate and bulk endpoint for multiple", async () => {
+  it("regenerateReports hits single endpoint for 1 candidate and bulk endpoint for bulk/multiple", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({ queued_ids: ["c-1"], skipped_ids: [] }, 202))
-      .mockResolvedValueOnce(jsonResponse({ queued_ids: ["c-1", "c-2"], skipped_ids: [] }, 202));
+      .mockResolvedValueOnce(jsonResponse({ queued_ids: ["c-1", "c-2"], skipped_ids: [] }, 202))
+      .mockResolvedValueOnce(jsonResponse({ queued_ids: ["c-1"], skipped_ids: [] }, 202));
     vi.stubGlobal("fetch", fetchMock);
 
     await regenerateReports("pos-1", ["c-1"]);
@@ -491,6 +492,11 @@ describe("frontend data seam (CV pipeline, regeneration, deletion & SSE)", () =>
     expect(bulkReq.method).toBe("POST");
     expect(bulkReq.url).toContain("/api/positions/pos-1/regenerate");
     expect(await bulkReq.json()).toEqual({ candidate_ids: ["c-1", "c-2"] });
+
+    await regenerateReports("pos-1", ["c-1"], { bulk: true });
+    const bulkSingleReq = fetchMock.mock.calls[2]?.[0] as Request;
+    expect(bulkSingleReq.method).toBe("POST");
+    expect(bulkSingleReq.url).toContain("/api/positions/pos-1/regenerate");
   });
 
   it("replaceCv uploads new PDF and deleteCandidate calls DELETE", async () => {

@@ -408,7 +408,7 @@ async def test_batch_upload_validates_extracts_renders_flags_isolates_invalid_an
     assert CONSULTANT_EMAIL in full_text
     assert "[Write your comments on the candidate here.]" in full_text
 
-    # Zero PII in application logs (Amendment 14)
+    # Zero PII in application logs
     all_logs = "\n".join(r.getMessage() for r in caplog.records)
     assert "Henrik Dahl" not in all_logs
     assert "henrik.dahl@example.test" not in all_logs
@@ -485,7 +485,7 @@ async def test_regeneration_concurrent_guard_cv_replace_delete_and_dedup_zip(
     cand_b_id = detail["candidates"][1]["id"]
     assert detail["candidates"][0]["duplicate_of"] == [CONSULTANT_EMAIL]
 
-    # Batch .zip deduplicates identical names cleanly (Amendment 10)
+    # Batch .zip deduplicates identical names cleanly
     zip_resp = await api_client.get(f"/api/positions/{pos_id}/reports.zip")
     assert zip_resp.status_code == 200
     with zipfile.ZipFile(BytesIO(zip_resp.content)) as zf:
@@ -511,7 +511,7 @@ async def test_regeneration_concurrent_guard_cv_replace_delete_and_dedup_zip(
     db_session.add(v2_tpl)
     await db_session.commit()
 
-    # Concurrent regen guard (Amendment 12): extracting -> 409 on single, skipped in bulk
+    # Concurrent regen guard: extracting -> 409 on single, skipped in bulk
     cand_a_obj = await db_session.get(Candidate, uuid.UUID(cand_a_id))
     assert cand_a_obj is not None
     report_a = await db_session.get(Report, cand_a_obj.report.id)

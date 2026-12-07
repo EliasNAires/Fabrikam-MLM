@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+import httpx
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI, RateLimitError
 
 from app.config import Settings
@@ -576,17 +577,31 @@ class MockAIClient:
     ) -> StructuredAIResult:
         del input_images, max_output_tokens
         title = str(schema.get("title") or "")
+        rate_key = f"{title}:{input_text[:120]}"
 
-        if "rate_limit" in input_text.lower() and title in (
-            "CvClassificationResult",
-            "CandidateExtractionResult",
-        ):
-            rate_key = f"{title}:{input_text[:120]}"
-            if rate_key not in self._rate_limited_keys:
-                self._rate_limited_keys.add(rate_key)
-                self.simulated_rate_limits += 1
-                if self._rate_limit_delay > 0:
-                    await self._sleep(self._rate_limit_delay)
+        for attempt in range(3):
+            try:
+                if (
+                    "rate_limit" in input_text.lower()
+                    and title in ("CvClassificationResult", "CandidateExtractionResult")
+                    and rate_key not in self._rate_limited_keys
+                ):
+                    self._rate_limited_keys.add(rate_key)
+                    self.simulated_rate_limits += 1
+                    req = httpx.Request("POST", "https://mock.local/openai/v1/responses")
+                    resp = httpx.Response(
+                        429,
+                        headers={"retry-after": str(self._rate_limit_delay)},
+                        request=req,
+                    )
+                    raise RateLimitError("Simulated HTTP 429 rate limit", response=resp, body=None)
+                break
+            except RateLimitError as exc:
+                if attempt + 1 >= 3:
+                    raise
+                delay = _retry_delay_seconds(exc, attempt)
+                if delay > 0:
+                    await self._sleep(delay)
 
         if title == "TemplateParseResult":
             data = _mock_parse_outline(input_text)

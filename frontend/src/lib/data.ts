@@ -453,10 +453,14 @@ export async function replaceCv(positionId: string, candidateId: string, file: F
   assertOk(response, error, "Unable to replace candidate CV.");
 }
 
-export async function regenerateReports(positionId: string, candidateIds: string[]): Promise<void> {
+export async function regenerateReports(
+  positionId: string,
+  candidateIds: string[],
+  options?: { bulk?: boolean },
+): Promise<void> {
   if (candidateIds.length === 0) return;
 
-  if (candidateIds.length === 1) {
+  if (!options?.bulk && candidateIds.length === 1) {
     const candidateId = candidateIds[0]!;
     const { response, error } = await api.POST(
       "/api/positions/{position_id}/candidates/{candidate_id}/regenerate",

@@ -130,16 +130,35 @@ class CvPipeline:
                 if isinstance(job, NewUploadJob):
                     await self._process_new_upload(job)
                 elif isinstance(job, RegenerateJob):
-                    await self._process_regenerate(job)
+                    await self._run_candidate_rebuild(
+                        job_id=job.job_id,
+                        position_id=job.position_id,
+                        candidate_id=job.candidate_id,
+                        template_id=job.template_id,
+                        requested_by_user_id=job.requested_by_user_id,
+                        requested_by_email=job.requested_by_email,
+                        replacement_pdf=None,
+                        replacement_file_name=None,
+                    )
                 elif isinstance(job, ReplaceCvJob):
-                    await self._process_replace_cv(job)
+                    await self._run_candidate_rebuild(
+                        job_id=job.job_id,
+                        position_id=job.position_id,
+                        candidate_id=job.candidate_id,
+                        template_id=job.template_id,
+                        requested_by_user_id=job.requested_by_user_id,
+                        requested_by_email=job.requested_by_email,
+                        replacement_pdf=job.pdf_bytes,
+                        replacement_file_name=job.file_name,
+                    )
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception(
-                    "cv_pipeline_unhandled_error position_id=%s job_id=%s",
+            except Exception as exc:
+                logger.error(
+                    "cv_pipeline_unhandled_error position_id=%s job_id=%s error_type=%s",
                     job.position_id,
                     job.job_id,
+                    type(exc).__name__,
                 )
             finally:
                 self._queue.task_done()
@@ -160,6 +179,20 @@ class CvPipeline:
         template_bytes = await self._blob_ops.download(template.docx_file_path)
         return position, template, template_bytes
 
+    async def _cleanup_blobs(self, paths: list[str], *, job_id: str, event_name: str) -> None:
+        for path in paths:
+            if not path:
+                continue
+            try:
+                await self._blob_ops.delete(path)
+            except Exception as exc:
+                logger.warning(
+                    "%s job_id=%s error_type=%s",
+                    event_name,
+                    job_id,
+                    type(exc).__name__,
+                )
+
     async def _process_new_upload(self, job: NewUploadJob) -> None:
         started_at = time.monotonic()
 
@@ -174,6 +207,9 @@ class CvPipeline:
 
         async def emit_waiting() -> None:
             emit({"kind": "queued"})
+
+        async def emit_stage(stage: str) -> None:
+            emit({"kind": stage})
 
         uploaded_paths: list[str] = []
         try:
@@ -192,6 +228,7 @@ class CvPipeline:
                     ai_client=self._ai_client,
                     token_bucket=self._token_bucket,
                     on_wait=emit_waiting,
+                    on_resume=lambda: emit_stage("validating"),
                 )
                 logger.info(
                     "cv_stage_done position_id=%s job_id=%s stage=validating "
@@ -220,6 +257,7 @@ class CvPipeline:
                 ai_client=self._ai_client,
                 token_bucket=self._token_bucket,
                 on_wait=emit_waiting,
+                on_resume=lambda: emit_stage("extracting"),
             )
             logger.info(
                 "cv_stage_done position_id=%s job_id=%s stage=extracting duration_ms=%d",
@@ -300,17 +338,16 @@ class CvPipeline:
                 exc.code,
             )
             emit({"kind": "failed", "message": exc.message})
-        except Exception:
-            for path in uploaded_paths:
-                try:
-                    await self._blob_ops.delete(path)
-                except Exception:
-                    logger.warning("cv_blob_cleanup_failed job_id=%s", job.job_id)
-            logger.exception(
-                "cv_upload_failed position_id=%s job_id=%s duration_ms=%d",
+        except Exception as exc:
+            await self._cleanup_blobs(
+                uploaded_paths, job_id=job.job_id, event_name="cv_blob_cleanup_failed"
+            )
+            logger.error(
+                "cv_upload_failed position_id=%s job_id=%s duration_ms=%d error_type=%s",
                 job.position_id,
                 job.job_id,
                 int((time.monotonic() - started_at) * 1000),
+                type(exc).__name__,
             )
             emit({"kind": "failed", "message": "Unable to generate report from this CV."})
 
@@ -333,156 +370,42 @@ class CvPipeline:
             status=new_status,
         )
 
-    async def _process_regenerate(self, job: RegenerateJob) -> None:
+    async def _run_candidate_rebuild(
+        self,
+        *,
+        job_id: str,
+        position_id: uuid.UUID,
+        candidate_id: uuid.UUID,
+        template_id: uuid.UUID,
+        requested_by_user_id: uuid.UUID,
+        requested_by_email: str,
+        replacement_pdf: bytes | None,
+        replacement_file_name: str | None,
+    ) -> None:
+        """Shared rebuild pipeline for both report regeneration and full CV replacement (D6)."""
         started_at = time.monotonic()
-        new_docx_path: str | None = None
-
-        async def emit_waiting() -> None:
-            await self._set_report_status(
-                position_id=job.position_id,
-                candidate_id=job.candidate_id,
-                new_status="queued",
-            )
-
-        try:
-            async with self._session_factory() as db:
-                stmt = (
-                    select(Candidate)
-                    .where(
-                        Candidate.id == job.candidate_id,
-                        Candidate.position_id == job.position_id,
-                    )
-                    .options(selectinload(Candidate.report))
-                )
-                candidate = await db.scalar(stmt)
-                if candidate is None or candidate.report is None:
-                    return
-                cv_blob_path = candidate.cv_file_path
-                old_docx_path = candidate.report.docx_file_path
-
-            pdf_bytes = await self._blob_ops.download(cv_blob_path)
-            payload = await asyncio.to_thread(
-                extract_pdf_payload,
-                pdf_bytes,
-                "stored_cv.pdf",
-                job_id=job.job_id,
-            )
-
-            await self._set_report_status(
-                position_id=job.position_id,
-                candidate_id=job.candidate_id,
-                new_status="extracting",
-            )
-            position, template, template_bytes = await self._load_position_and_template(
-                position_id=job.position_id,
-                template_id=job.template_id,
-            )
-            extracted = await extract_cv_fields(
-                payload,
-                template_schema=template.schema,
-                ai_client=self._ai_client,
-                token_bucket=self._token_bucket,
-                on_wait=emit_waiting,
-            )
-
-            await self._set_report_status(
-                position_id=job.position_id,
-                candidate_id=job.candidate_id,
-                new_status="generating",
-            )
-            now = datetime.now(UTC)
-            rendered = await asyncio.to_thread(
-                render_candidate_report,
-                template_docx_bytes=template_bytes,
-                template_schema=template.schema,
-                extracted_data=extracted,
-                job_title=position.job_title,
-                hiring_company=position.hiring_company,
-                prepared_by_email=job.requested_by_email,
-                generated_at=now,
-            )
-            full_name = str(extracted.get("full_name") or "").strip() or "Unknown Candidate"
-            docx_file_name = safe_docx_filename(full_name)
-            new_docx_path = (
-                f"positions/{job.position_id}/reports/{job.candidate_id}/"
-                f"{uuid.uuid4().hex}/{docx_file_name}"
-            )
-            await self._blob_ops.upload(new_docx_path, rendered.docx_bytes, DOCX_CONTENT_TYPE)
-
-            async with self._session_factory() as db:
-                stmt = (
-                    select(Candidate)
-                    .where(Candidate.id == job.candidate_id)
-                    .options(selectinload(Candidate.report))
-                )
-                candidate = await db.scalar(stmt)
-                if candidate is None or candidate.report is None:
-                    raise RuntimeError("Candidate deleted during regeneration.")
-                candidate.full_name = full_name
-                candidate.report.template_id = template.id
-                candidate.report.generated_by = job.requested_by_user_id
-                candidate.report.extracted_data = extracted
-                candidate.report.blank_fields = list(rendered.blank_fields)
-                candidate.report.docx_file_path = new_docx_path
-                candidate.report.generated_at = now
-                candidate.report.status = "ready"
-                await db.commit()
-                await db.refresh(candidate.report, ["template", "generator"])
-
-            if old_docx_path and old_docx_path != new_docx_path:
-                try:
-                    await self._blob_ops.delete(old_docx_path)
-                except Exception:
-                    logger.warning("old_report_cleanup_failed job_id=%s", job.job_id)
-
-            logger.info(
-                "cv_regen_done position_id=%s job_id=%s duration_ms=%d",
-                job.position_id,
-                job.job_id,
-                int((time.monotonic() - started_at) * 1000),
-            )
-            self._event_hub.publish_report_event(
-                position_id=job.position_id,
-                candidate_id=job.candidate_id,
-                status="ready",
-            )
-        except Exception:
-            if new_docx_path:
-                try:
-                    await self._blob_ops.delete(new_docx_path)
-                except Exception:
-                    logger.warning("failed_regen_blob_cleanup_failed job_id=%s", job.job_id)
-            logger.exception(
-                "cv_regen_failed position_id=%s job_id=%s duration_ms=%d",
-                job.position_id,
-                job.job_id,
-                int((time.monotonic() - started_at) * 1000),
-            )
-            await self._set_report_status(
-                position_id=job.position_id,
-                candidate_id=job.candidate_id,
-                new_status="failed",
-            )
-
-    async def _process_replace_cv(self, job: ReplaceCvJob) -> None:
-        started_at = time.monotonic()
+        is_replace = replacement_pdf is not None
         uploaded_paths: list[str] = []
 
         async def emit_waiting() -> None:
             await self._set_report_status(
-                position_id=job.position_id,
-                candidate_id=job.candidate_id,
+                position_id=position_id,
+                candidate_id=candidate_id,
                 new_status="queued",
+            )
+
+        async def emit_extracting() -> None:
+            await self._set_report_status(
+                position_id=position_id,
+                candidate_id=candidate_id,
+                new_status="extracting",
             )
 
         try:
             async with self._session_factory() as db:
                 stmt = (
                     select(Candidate)
-                    .where(
-                        Candidate.id == job.candidate_id,
-                        Candidate.position_id == job.position_id,
-                    )
+                    .where(Candidate.id == candidate_id, Candidate.position_id == position_id)
                     .options(selectinload(Candidate.report))
                 )
                 candidate = await db.scalar(stmt)
@@ -491,21 +414,22 @@ class CvPipeline:
                 old_cv_path = candidate.cv_file_path
                 old_docx_path = candidate.report.docx_file_path
 
+            pdf_bytes = (
+                replacement_pdf
+                if replacement_pdf is not None
+                else await self._blob_ops.download(old_cv_path)
+            )
             payload = await asyncio.to_thread(
                 extract_pdf_payload,
-                job.pdf_bytes,
-                job.file_name,
-                job_id=job.job_id,
+                pdf_bytes,
+                replacement_file_name or "stored_cv.pdf",
+                job_id=job_id,
             )
 
-            await self._set_report_status(
-                position_id=job.position_id,
-                candidate_id=job.candidate_id,
-                new_status="extracting",
-            )
+            await emit_extracting()
             position, template, template_bytes = await self._load_position_and_template(
-                position_id=job.position_id,
-                template_id=job.template_id,
+                position_id=position_id,
+                template_id=template_id,
             )
             extracted = await extract_cv_fields(
                 payload,
@@ -513,11 +437,12 @@ class CvPipeline:
                 ai_client=self._ai_client,
                 token_bucket=self._token_bucket,
                 on_wait=emit_waiting,
+                on_resume=emit_extracting,
             )
 
             await self._set_report_status(
-                position_id=job.position_id,
-                candidate_id=job.candidate_id,
+                position_id=position_id,
+                candidate_id=candidate_id,
                 new_status="generating",
             )
             now = datetime.now(UTC)
@@ -528,78 +453,85 @@ class CvPipeline:
                 extracted_data=extracted,
                 job_title=position.job_title,
                 hiring_company=position.hiring_company,
-                prepared_by_email=job.requested_by_email,
+                prepared_by_email=requested_by_email,
                 generated_at=now,
             )
             full_name = str(extracted.get("full_name") or "").strip() or "Unknown Candidate"
             docx_file_name = safe_docx_filename(full_name)
-            new_cv_path = (
-                f"positions/{job.position_id}/cvs/{job.candidate_id}/{uuid.uuid4().hex}.pdf"
-            )
+
+            new_cv_path: str | None = None
+            if is_replace:
+                new_cv_path = (
+                    f"positions/{position_id}/cvs/{candidate_id}/{uuid.uuid4().hex}.pdf"
+                )
+                await self._blob_ops.upload(new_cv_path, pdf_bytes, PDF_CONTENT_TYPE)
+                uploaded_paths.append(new_cv_path)
+
             new_docx_path = (
-                f"positions/{job.position_id}/reports/{job.candidate_id}/"
+                f"positions/{position_id}/reports/{candidate_id}/"
                 f"{uuid.uuid4().hex}/{docx_file_name}"
             )
-
-            await self._blob_ops.upload(new_cv_path, job.pdf_bytes, PDF_CONTENT_TYPE)
-            uploaded_paths.append(new_cv_path)
             await self._blob_ops.upload(new_docx_path, rendered.docx_bytes, DOCX_CONTENT_TYPE)
             uploaded_paths.append(new_docx_path)
 
             async with self._session_factory() as db:
                 stmt = (
                     select(Candidate)
-                    .where(Candidate.id == job.candidate_id)
+                    .where(Candidate.id == candidate_id)
                     .options(selectinload(Candidate.report))
                 )
                 candidate = await db.scalar(stmt)
                 if candidate is None or candidate.report is None:
-                    raise RuntimeError("Candidate deleted during CV replacement.")
+                    raise RuntimeError("Candidate deleted during report rebuild.")
                 candidate.full_name = full_name
-                candidate.cv_file_path = new_cv_path
-                candidate.cv_uploaded_at = now
+                if new_cv_path is not None:
+                    candidate.cv_file_path = new_cv_path
+                    candidate.cv_uploaded_at = now
                 candidate.report.template_id = template.id
-                candidate.report.generated_by = job.requested_by_user_id
+                candidate.report.generated_by = requested_by_user_id
                 candidate.report.extracted_data = extracted
                 candidate.report.blank_fields = list(rendered.blank_fields)
                 candidate.report.docx_file_path = new_docx_path
                 candidate.report.generated_at = now
                 candidate.report.status = "ready"
                 await db.commit()
+                # Keep identity-map relationships fresh when sessions are shared in tests.
                 await db.refresh(candidate.report, ["template", "generator"])
 
-            for old_path in (old_cv_path, old_docx_path):
-                if old_path:
-                    try:
-                        await self._blob_ops.delete(old_path)
-                    except Exception:
-                        logger.warning("old_cv_cleanup_failed job_id=%s", job.job_id)
+            stale_paths = [old_docx_path] if old_docx_path != new_docx_path else []
+            if is_replace and old_cv_path != new_cv_path:
+                stale_paths.append(old_cv_path)
+            await self._cleanup_blobs(
+                stale_paths, job_id=job_id, event_name="stale_blob_cleanup_failed"
+            )
 
             logger.info(
-                "cv_replace_done position_id=%s job_id=%s duration_ms=%d",
-                job.position_id,
-                job.job_id,
+                "cv_rebuild_done position_id=%s job_id=%s replace_cv=%s duration_ms=%d",
+                position_id,
+                job_id,
+                is_replace,
                 int((time.monotonic() - started_at) * 1000),
             )
             self._event_hub.publish_report_event(
-                position_id=job.position_id,
-                candidate_id=job.candidate_id,
+                position_id=position_id,
+                candidate_id=candidate_id,
                 status="ready",
             )
-        except Exception:
-            for path in uploaded_paths:
-                try:
-                    await self._blob_ops.delete(path)
-                except Exception:
-                    logger.warning("failed_replace_blob_cleanup_failed job_id=%s", job.job_id)
-            logger.exception(
-                "cv_replace_failed position_id=%s job_id=%s duration_ms=%d",
-                job.position_id,
-                job.job_id,
+        except Exception as exc:
+            await self._cleanup_blobs(
+                uploaded_paths, job_id=job_id, event_name="failed_rebuild_blob_cleanup_failed"
+            )
+            logger.error(
+                "cv_rebuild_failed position_id=%s job_id=%s replace_cv=%s "
+                "duration_ms=%d error_type=%s",
+                position_id,
+                job_id,
+                is_replace,
                 int((time.monotonic() - started_at) * 1000),
+                type(exc).__name__,
             )
             await self._set_report_status(
-                position_id=job.position_id,
-                candidate_id=job.candidate_id,
+                position_id=position_id,
+                candidate_id=candidate_id,
                 new_status="failed",
             )

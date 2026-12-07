@@ -135,12 +135,16 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     void send([{ clientId: item.id, file: item.file, skipCheck }]);
   };
 
-  const regenerate = async (candidates: CandidateRow[], onError: (message: string | null) => void = setActionError) => {
+  const regenerate = async (
+    candidates: CandidateRow[],
+    onError: (message: string | null) => void = setActionError,
+    options?: { bulk?: boolean },
+  ) => {
     onError(null);
     const ids = candidates.map((c) => c.id);
     setRegenIds((current) => (regenerating.length > 0 ? [...new Set([...current, ...ids])] : ids));
     try {
-      await regenerateReports(position.id, ids);
+      await regenerateReports(position.id, ids, options);
     } catch (error) {
       setRegenIds((current) => current.filter((id) => !ids.includes(id)));
       onError(reportError(error));
@@ -164,7 +168,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
         regenerating={regenerating.length > 0}
         showUpload={!isEmpty}
         onUpload={upload}
-        onRegenerateAll={() => regenerate(outdated)}
+        onRegenerateAll={() => regenerate(outdated, setActionError, { bulk: true })}
         onDelete={() => setDeletingPosition(true)}
       />
 
