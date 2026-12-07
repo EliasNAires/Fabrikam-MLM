@@ -87,7 +87,7 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
         else:
             non_table_lines.append((idx, meta, text))
 
-    fields_by_norm_kind: dict[tuple[str, str], dict[str, Any]] = {}
+    fields_by_norm_kind: dict[tuple[str, str, str | None], dict[str, Any]] = {}
 
     def _classify_field(
         *,
@@ -98,6 +98,7 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
         placeholder: str | None = None,
         kind: str = "single",
         section: str | None = None,
+        lock_override: str | None = None,
     ) -> None:
         norm_label = _norm(label)
         if not norm_label or norm_label in ("confidential", "fabrikam", "candidate report"):
@@ -108,12 +109,12 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
             "fill_pattern": fill_pattern,
             "placeholder": placeholder,
         }
-        existing = fields_by_norm_kind.get((norm_label, kind))
-        if existing is not None:
-            existing["targets"].append(target)
-            return
-        if any(hint in norm_label for hint in _CONTACT_HINTS):
-            lock: str | None = "contact"
+        if lock_override == "manual":
+            lock: str | None = "manual"
+            kind_label = "Filled in by hand"
+            default_rule = "leave_blank"
+        elif any(hint in norm_label for hint in _CONTACT_HINTS):
+            lock = "contact"
             kind_label = "Contact detail"
             default_rule = "leave_blank"
         else:
@@ -127,6 +128,11 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
             default_rule = (
                 "remove_line" if any(h in norm_label for h in _OPTIONAL_HINTS) else "leave_blank"
             )
+        group_key = (norm_label, kind, lock)
+        existing = fields_by_norm_kind.get(group_key)
+        if existing is not None:
+            existing["targets"].append(target)
+            return
         entry = {
             "label": label.rstrip(":").strip(),
             "kind": kind,
@@ -137,7 +143,7 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
             "lock": lock,
             "default_rule": default_rule,
         }
-        fields_by_norm_kind[(norm_label, kind)] = entry
+        fields_by_norm_kind[group_key] = entry
         fields.append(entry)
 
     # Process paragraphs / headers / footers
@@ -156,24 +162,13 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
             bracket_inner = bracket_match.group(1) if bracket_match else ""
             lower_inner = bracket_inner.lower()
             if any(w in lower_inner for w in ("comment", "note", "write your")):
-                fields.append(
-                    {
-                        "label": "Comments",
-                        "kind": "single",
-                        "kind_label": "Filled in by hand",
-                        "section": "Comments",
-                        "targets": [
-                            {
-                                "anchor": idx,
-                                "label_anchor": None,
-                                "fill_pattern": "whole_line",
-                                "placeholder": clean,
-                            }
-                        ],
-                        "extra_example_anchors": [],
-                        "lock": "manual",
-                        "default_rule": "leave_blank",
-                    }
+                _classify_field(
+                    label="Comments",
+                    anchor=idx,
+                    fill_pattern="whole_line",
+                    placeholder=clean,
+                    section="Comments",
+                    lock_override="manual",
                 )
                 continue
             if any(w in lower_inner for w in ("client", "hiring company", "company")):

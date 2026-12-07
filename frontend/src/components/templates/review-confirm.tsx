@@ -14,6 +14,10 @@ import { cn } from "@/lib/utils";
 
 const NO_MATCH = "none";
 
+function formatPlacesCount(targetCount?: number): string | null {
+  return targetCount && targetCount > 1 ? `${targetCount} places` : null;
+}
+
 interface ReviewConfirmProps {
   draft: TemplateDraft;
   /** Rejects with a displayable message on failure; the draft stays open. */
@@ -64,7 +68,16 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
       return next;
     });
 
-  const toggleDismissField = (key: string) => toggleInSet(setDismissedFields, key);
+  const toggleDismissField = (key: string) => {
+    const isRestoring = dismissedFields.has(key);
+    if (isRestoring) {
+      const target = fields.find((f) => f.key === key);
+      if (target?.matchedKey && matchedKeys.has(target.matchedKey)) {
+        update(key, { matchedKey: null, matchKind: "new" });
+      }
+    }
+    toggleInSet(setDismissedFields, key);
+  };
   const toggleDismissInstruction = (id: string) => toggleInSet(setDismissedInstructions, id);
 
   return (
@@ -197,9 +210,9 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
                   <div className="min-w-0">
                     <p className={cn("text-sm font-medium", dismissed && "line-through text-muted-foreground")}>
                       {slot.label}
-                      {(slot.targetCount ?? 1) > 1 && (
+                      {formatPlacesCount(slot.targetCount) && (
                         <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                          · {slot.targetCount} places
+                          · {formatPlacesCount(slot.targetCount)}
                         </span>
                       )}
                     </p>
@@ -378,8 +391,8 @@ function FieldRow({
 }) {
   const needsLook = !dismissed && field.matchKind === "suggested" && !checked;
   const isSection = field.kind === "section_list" || field.kind === "section_nested";
-  const placeCount = field.targetCount ?? 1;
-  const subtitle = placeCount > 1 ? `${field.kindLabel} · ${placeCount} places` : field.kindLabel;
+  const placesLabel = formatPlacesCount(field.targetCount);
+  const subtitle = placesLabel ? `${field.kindLabel} · ${placesLabel}` : field.kindLabel;
   return (
     <TableRow className={cn("hover:bg-transparent", dismissed && "bg-muted/40 opacity-70")}>
       <TableCell className="py-3 pl-4">

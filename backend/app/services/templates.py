@@ -440,6 +440,12 @@ def _coerce_kind_label(kind: FieldKind, lock: FieldLock, raw_label: Any) -> str:
     }[kind]
 
 
+def _coerce_fill_pattern(raw_pattern: Any) -> FillPattern:
+    if raw_pattern in ("whole_line", "label_value", "inline", "table_cell"):
+        return raw_pattern
+    return "whole_line"
+
+
 def _parse_cover_metadata(raw_items: Any) -> tuple[CoverMetadataAnchor, ...]:
     anchors: list[CoverMetadataAnchor] = []
     for item in raw_items or []:
@@ -452,16 +458,13 @@ def _parse_cover_metadata(raw_items: Any) -> tuple[CoverMetadataAnchor, ...]:
             or not anchor
         ):
             continue
-        fill_pattern = item.get("fill_pattern")
-        if fill_pattern not in ("whole_line", "label_value", "inline", "table_cell"):
-            fill_pattern = "whole_line"
         placeholder = item.get("placeholder")
         anchors.append(
             CoverMetadataAnchor(
                 kind=kind,
                 label=str(item.get("label") or kind).strip(),
                 anchor=anchor,
-                fill_pattern=fill_pattern,
+                fill_pattern=_coerce_fill_pattern(item.get("fill_pattern")),
                 placeholder=placeholder if isinstance(placeholder, str) else None,
             )
         )
@@ -496,15 +499,12 @@ def _parse_targets(raw_targets: Any) -> tuple[AnchorTarget, ...]:
             if isinstance(raw_label_anchor, str) and raw_label_anchor.strip()
             else None
         )
-        fill_pattern = raw_target.get("fill_pattern")
-        if fill_pattern not in ("whole_line", "label_value", "inline", "table_cell"):
-            fill_pattern = "whole_line"
         raw_placeholder = raw_target.get("placeholder")
         placeholder = raw_placeholder if isinstance(raw_placeholder, str) else None
         target = AnchorTarget(
             anchor=anchor,
             label_anchor=label_anchor,
-            fill_pattern=fill_pattern,
+            fill_pattern=_coerce_fill_pattern(raw_target.get("fill_pattern")),
             placeholder=placeholder,
         )
         if target not in seen:

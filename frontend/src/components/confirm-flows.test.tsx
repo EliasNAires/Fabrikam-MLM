@@ -198,4 +198,22 @@ describe("Review & confirm a template draft", () => {
     expect(within(rowFor("Notice period")).getByText("Single value")).toBeInTheDocument();
     expect(within(rowFor("Notice period")).queryByText(/places/)).not.toBeInTheDocument();
   });
+
+  it("clears a restored field's match on Undo if another field claimed that active key", async () => {
+    const onConfirm = vi.fn();
+    render(<ReviewConfirm draft={draft} onConfirm={onConfirm} onCancel={vi.fn()} />);
+
+    // Dismiss Current role (matched to f-position), reassign Notice period to Current position,
+    // then Undo dismiss on Current role -> Current role must drop f-position to preserve 1:1 uniqueness.
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss Current role" }));
+    await userEvent.click(within(rowFor("Notice period")).getByRole("combobox"));
+    await userEvent.click(screen.getByRole("option", { name: "Current position" }));
+    await userEvent.click(screen.getByRole("button", { name: "Undo dismiss Current role" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Confirm & make v4 active" }));
+
+    const confirmed: TemplateDraft = onConfirm.mock.calls[0][0];
+    expect(confirmed.fields.find((f) => f.key === "d-notice")?.matchedKey).toBe("f-position");
+    expect(confirmed.fields.find((f) => f.key === "d-role")?.matchedKey).toBeNull();
+  });
 });
