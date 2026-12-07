@@ -13,7 +13,11 @@ interface Resource<T> {
  * Loads `fetcher` on mount and whenever it or `reload` changes. `fetcher` must be stable
  * (useCallback). `describeError` turns a failure into inline text (and handles 401s).
  */
-export function useResource<T>(fetcher: () => Promise<T>, describeError: (error: unknown) => string): Resource<T> {
+export function useResource<T>(
+  fetcher: () => Promise<T>,
+  describeError: (error: unknown) => string,
+  onLoad?: (result: T) => void,
+): Resource<T> {
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -25,13 +29,14 @@ export function useResource<T>(fetcher: () => Promise<T>, describeError: (error:
         if (!current) return;
         setData(result);
         setError(null);
+        onLoad?.(result);
       },
       (failure) => current && setError(describeError(failure)),
     );
     return () => {
       current = false;
     };
-  }, [fetcher, describeError, attempt]);
+  }, [fetcher, describeError, onLoad, attempt]);
 
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
   return { data, error, reload, setData };

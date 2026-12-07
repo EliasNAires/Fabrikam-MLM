@@ -16,11 +16,22 @@ export async function GET(
     headers.cookie = cookie;
   }
 
-  const upstream = await fetch(upstreamUrl, {
-    headers,
-    cache: "no-store",
-    signal: request.signal,
-  });
+  let upstream: Response;
+  try {
+    upstream = await fetch(upstreamUrl, {
+      headers,
+      cache: "no-store",
+      signal: request.signal,
+    });
+  } catch {
+    if (request.signal.aborted) {
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(
+      { detail: "Live updates temporarily unavailable." },
+      { status: 503 },
+    );
+  }
 
   if (!upstream.ok) {
     const contentType = upstream.headers.get("content-type");

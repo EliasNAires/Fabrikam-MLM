@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.adapters.blob import delete_blobs_by_prefix
+from app.adapters.blob import delete_blobs_by_prefix, retry_blob_delete
 from app.adapters.db import get_db_session
 from app.api.deps import get_current_user, require_manager
 from app.config import Settings, get_settings
@@ -281,7 +281,7 @@ async def delete_position(
     await db.delete(position)
     await db.commit()
     try:
-        await delete_prefix(f"positions/{position_id}/")
+        await retry_blob_delete(lambda: delete_prefix(f"positions/{position_id}/"))
     except Exception as exc:
         logger.error(
             "position_blob_prefix_cleanup_failed position_id=%s error_type=%s",

@@ -21,13 +21,14 @@ export interface BatchState {
 export type BatchAction =
   | { type: "files_added"; files: { id: string; file: File }[] }
   | { type: "job_event"; id: string; job: JobState; candidateName?: string }
+  | { type: "fail_pending"; ids: string[]; message: string }
   | { type: "resend"; id: string; skipCheck: boolean }
   | { type: "discard"; id: string };
 
 export const emptyBatch: BatchState = { items: [], newCandidateIds: [] };
 
 const needsDecision = (item: BatchItem) => item.job.kind === "flagged" || item.job.kind === "failed";
-const isInProgress = (item: BatchItem) => item.job.kind !== "ready" && !needsDecision(item);
+export const isBatchItemInProgress = (item: BatchItem) => item.job.kind !== "ready" && !needsDecision(item);
 
 export function batchReducer(state: BatchState, action: BatchAction): BatchState {
   switch (action.type) {
@@ -47,6 +48,19 @@ export function batchReducer(state: BatchState, action: BatchAction): BatchState
         action.job.kind === "ready" ? [...state.newCandidateIds, action.job.candidateId] : state.newCandidateIds;
       return { items, newCandidateIds };
     }
+    case "fail_pending": {
+      if (action.ids.length === 0) return state;
+      const targetIds = new Set(action.ids);
+      let changed = false;
+      const items = state.items.map((item) => {
+        if (targetIds.has(item.id) && isBatchItemInProgress(item)) {
+          changed = true;
+          return { ...item, job: { kind: "failed" as const, message: action.message } };
+        }
+        return item;
+      });
+      return changed ? { ...state, items } : state;
+    }
     case "resend":
       return {
         ...state,
@@ -61,7 +75,7 @@ export function batchReducer(state: BatchState, action: BatchAction): BatchState
 
 export function batchSummary(state: BatchState) {
   const count = (kind: JobState["kind"]) => state.items.filter((i) => i.job.kind === kind).length;
-  const inProgress = state.items.filter(isInProgress).length;
+  const inProgress = state.items.filter(isBatchItemInProgress).length;
   return {
     total: state.items.length,
     ready: count("ready"),
@@ -74,7 +88,7 @@ export function batchSummary(state: BatchState) {
 
 /** Drives the beforeunload leave guard and whether the batch panel stays open. */
 export function hasUnsavedWork(state: BatchState): boolean {
-  return state.items.some((item) => isInProgress(item) || needsDecision(item));
+  return state.items.some((item) => isBatchItemInProgress(item) || needsDecision(item));
 }
 
 /**

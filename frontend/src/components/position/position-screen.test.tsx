@@ -23,8 +23,9 @@ const managerUser: User = {
 let activeUser: User = consultantUser;
 
 const mockSignOut = vi.fn();
-const mockReportError = (err: unknown) =>
-  err instanceof Error ? err.message : "Something went wrong";
+const mockReportError = vi.fn((err: unknown) =>
+  err instanceof Error ? err.message : "Something went wrong",
+);
 
 const mocks = vi.hoisted(() => ({
   replace: vi.fn(),
@@ -483,5 +484,98 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
 
     await waitFor(() => expect(mocks.deletePosition).toHaveBeenCalledWith("pos-1"));
     expect(mocks.replace).toHaveBeenCalledWith("/");
+  });
+
+  it("reloads on initial SSE open, marks unreplayed pending uploads as Lost connection — Retry after reconnect sync, and routes SSE 401 errors to reportError", async () => {
+    const user = userEvent.setup();
+    let emitEvent: ((ev: PositionEvent) => void) | null = null;
+    let triggerOpen: (() => void) | null = null;
+    let triggerReconnect: (() => void) | null = null;
+    let triggerError: ((err: unknown) => void) | null = null;
+
+    mocks.subscribeToPosition.mockImplementation(
+      (
+        _positionId: string,
+        onEvent: (ev: PositionEvent) => void,
+        options?: {
+          onOpen?: () => void;
+          onReconnect?: () => void;
+          onError?: (err: unknown) => void;
+        },
+      ) => {
+        emitEvent = onEvent;
+        triggerOpen = options?.onOpen ?? null;
+        triggerReconnect = options?.onReconnect ?? null;
+        triggerError = options?.onError ?? null;
+        return () => {};
+      },
+    );
+
+    const readyCandidate = baseCandidate();
+    mocks.getPosition
+      .mockResolvedValueOnce(basePosition())
+      .mockResolvedValueOnce(basePosition())
+      .mockResolvedValue(
+        basePosition({ candidateCount: 1, readyCount: 1, candidates: [readyCandidate] }),
+      );
+    mocks.uploadCvs.mockResolvedValue({ accepted: [], rejected: [] });
+
+    render(
+      <TooltipProvider>
+        <PositionScreen positionId="pos-1" />
+      </TooltipProvider>,
+    );
+    await screen.findByText("Upload candidate CVs");
+
+    // Initial SSE open triggers a position reload to close any load-to-subscribe race
+    const callsBeforeOpen = mocks.getPosition.mock.calls.length;
+    act(() => {
+      triggerOpen?.();
+    });
+    await waitFor(() =>
+      expect(mocks.getPosition.mock.calls.length).toBeGreaterThan(callsBeforeOpen),
+    );
+
+    // Upload two PDFs; both sit in progress when SSE drops
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const replayedFile = new File(["%PDF-1.4"], "henrik_dahl.pdf", { type: "application/pdf" });
+    const lostFile = new File(["%PDF-1.4"], "lost_upload.pdf", { type: "application/pdf" });
+    await user.upload(fileInput, [replayedFile, lostFile]);
+
+    await waitFor(() => expect(mocks.uploadCvs).toHaveBeenCalledTimes(1));
+    const uploadedItems = mocks.uploadCvs.mock.calls[0]?.[1] as { clientId: string }[];
+    const [replayedId, lostId] = uploadedItems.map((i) => i.clientId);
+
+    // Reconnect replays replayedId as ready, then emits sync -> lostId has no replayed state
+    act(() => {
+      triggerReconnect?.();
+      emitEvent?.({
+        type: "job",
+        clientId: replayedId!,
+        job: { kind: "ready", candidateId: "cand-1" },
+        candidateName: "Henrik Dahl",
+      });
+      emitEvent?.({ type: "sync" });
+    });
+
+    expect(await screen.findByText("Lost connection — Retry")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+
+    // Clicking Discard clears the lost row and disengages beforeunload
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByRole("region", { name: "Uploaded CVs" })).not.toBeInTheDocument();
+    const leaveEvent = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leaveEvent);
+    expect(leaveEvent.defaultPrevented).toBe(false);
+
+    // Unused variable assertion check to ensure lostId was distinct
+    expect(lostId).not.toBe(replayedId);
+
+    // SSE session-expiry error routes to reportError
+    const expiredErr = new Error("Session expired");
+    act(() => {
+      triggerError?.(expiredErr);
+    });
+    expect(mockReportError).toHaveBeenCalledWith(expiredErr);
   });
 });

@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.adapters.db import dispose_engine
+from app.adapters.db import dispose_engine, get_session_factory
 from app.api.auth import router as auth_router
 from app.api.candidates import (
     router as candidates_router,
@@ -15,10 +15,12 @@ from app.api.candidates import (
 from app.api.health import router as health_router
 from app.api.positions import router as positions_router
 from app.api.templates import router as templates_router
+from app.services.cv_pipeline import recover_stuck_reports
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    await recover_stuck_reports(get_session_factory())
     await start_default_pipeline()
     try:
         yield

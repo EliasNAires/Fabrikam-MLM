@@ -596,6 +596,101 @@ describe("frontend data seam (CV pipeline, regeneration, deletion & SSE)", () =>
     expect(closed).toBe(true);
   });
 
+  it("subscribeToPosition maps sync events, calls onOpen on initial & reconnect opens, surfaces SessionExpiredError on 401 close, and reconnects with backoff on transient close", async () => {
+    vi.useFakeTimers();
+    try {
+      const instances: {
+        url: string;
+        readyState: number;
+        closed: boolean;
+        emit: (type: string, event: Event) => void;
+      }[] = [];
+
+      class FakeEventSource {
+        static readonly CONNECTING = 0;
+        static readonly OPEN = 1;
+        static readonly CLOSED = 2;
+        readyState = 1;
+        closed = false;
+        private readonly listeners = new Map<string, ((ev: Event) => void)[]>();
+
+        constructor(public readonly url: string) {
+          instances.push(this);
+        }
+        addEventListener(type: string, cb: (ev: Event) => void) {
+          this.listeners.set(type, [...(this.listeners.get(type) ?? []), cb]);
+        }
+        emit(type: string, ev: Event) {
+          this.listeners.get(type)?.forEach((cb) => cb(ev));
+        }
+        close() {
+          this.closed = true;
+          this.readyState = FakeEventSource.CLOSED;
+        }
+      }
+      vi.stubGlobal("EventSource", FakeEventSource);
+
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        // 1st closed error -> transient backend 503 (must reconnect, not expire session)
+        .mockResolvedValueOnce(jsonResponse({ detail: "Unavailable" }, 503))
+        // 2nd closed error -> expired session 401 (must call onError with SessionExpiredError and stop)
+        .mockResolvedValueOnce(jsonResponse({ detail: "Session expired." }, 401));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const events: PositionEvent[] = [];
+      let opens = 0;
+      const errors: unknown[] = [];
+      let reconnects = 0;
+
+      const unsubscribe = subscribeToPosition("pos-1", (ev) => events.push(ev), {
+        onOpen: () => {
+          opens += 1;
+        },
+        onReconnect: () => {
+          reconnects += 1;
+        },
+        onError: (err) => errors.push(err),
+      });
+
+      expect(instances).toHaveLength(1);
+      instances[0]!.emit("open", new Event("open"));
+      instances[0]!.emit(
+        "message",
+        new MessageEvent("message", { data: JSON.stringify({ type: "sync" }) }),
+      );
+      expect(opens).toBe(1);
+      expect(reconnects).toBe(0);
+      expect(events).toEqual([{ type: "sync" }]);
+
+      // Transient CLOSED error (e.g. proxy 503) triggers auth check, then reconnects after backoff
+      instances[0]!.readyState = FakeEventSource.CLOSED;
+      instances[0]!.emit("error", new Event("error"));
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      expect(errors).toEqual([]);
+      expect(instances).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(instances).toHaveLength(2);
+      instances[1]!.emit("open", new Event("open"));
+      expect(opens).toBe(1);
+      expect(reconnects).toBe(1);
+
+      // Permanent 401 CLOSED error triggers SessionExpiredError and does NOT reconnect
+      instances[1]!.readyState = FakeEventSource.CLOSED;
+      instances[1]!.emit("error", new Event("error"));
+      await vi.waitFor(() => expect(errors).toHaveLength(1));
+      expect(errors[0]).toBeInstanceOf(SessionExpiredError);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(instances).toHaveLength(2);
+
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("downloadCandidateReport and downloadPositionReportsZip decode RFC 5987 filenames, throw SessionExpiredError on 401, and surface 404 errors", async () => {
     const createObjectURL = vi.fn(() => "blob:mock-report");
     const revokeObjectURL = vi.fn();

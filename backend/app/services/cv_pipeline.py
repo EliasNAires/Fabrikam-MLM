@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
 
 from app.models import Candidate, Position, Report, Template
@@ -30,6 +30,21 @@ MAX_FULL_NAME_LENGTH = 255
 def _normalize_full_name(raw: Any) -> str:
     name = str(raw or "").strip()[:MAX_FULL_NAME_LENGTH].strip()
     return name or "Unknown Candidate"
+
+
+async def recover_stuck_reports(session_factory: Callable[[], Any]) -> int:
+    """Reset persisted reports left busy across a backend restart so they never trap 409s."""
+    async with session_factory() as db:
+        result = await db.execute(
+            update(Report)
+            .where(Report.status.in_(BUSY_REPORT_STATUSES))
+            .values(status="failed")
+        )
+        recovered = int(result.rowcount or 0)
+        await db.commit()
+    if recovered > 0:
+        logger.warning("recovered_stuck_reports count=%d", recovered)
+    return recovered
 
 
 @dataclass(frozen=True)

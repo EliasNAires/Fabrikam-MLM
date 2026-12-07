@@ -1,12 +1,16 @@
 import asyncio
 import json
+import time
 import uuid
-from collections.abc import AsyncIterator
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
 DEFAULT_SSE_HEARTBEAT_SECONDS = 15.0
+DEFAULT_REPLAY_TTL_SECONDS = 120.0
+DEFAULT_MAX_REPLAY_PER_USER = 200
 
 
 @dataclass(eq=False)
@@ -18,8 +22,36 @@ class _Subscriber:
 class PositionEventHub:
     """In-memory per-Position SSE broker (uploader-scoped job events + shared report events)."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        replay_ttl_seconds: float = DEFAULT_REPLAY_TTL_SECONDS,
+        max_replay_per_user: int = DEFAULT_MAX_REPLAY_PER_USER,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._subscribers: dict[uuid.UUID, set[_Subscriber]] = {}
+        self._replay: dict[
+            tuple[uuid.UUID, uuid.UUID], OrderedDict[str, tuple[float, dict[str, Any]]]
+        ] = {}
+        self._replay_ttl_seconds = replay_ttl_seconds
+        self._max_replay_per_user = max_replay_per_user
+        self._clock = clock
+
+    def _prune_replay(
+        self,
+        key: tuple[uuid.UUID, uuid.UUID],
+        now: float,
+    ) -> OrderedDict[str, tuple[float, dict[str, Any]]] | None:
+        bucket = self._replay.get(key)
+        if not bucket:
+            return None
+        expired_ids = [cid for cid, (expires_at, _payload) in bucket.items() if expires_at <= now]
+        for cid in expired_ids:
+            bucket.pop(cid, None)
+        if not bucket:
+            self._replay.pop(key, None)
+            return None
+        return bucket
 
     @asynccontextmanager
     async def subscribe(
@@ -28,6 +60,10 @@ class PositionEventHub:
         user_id: uuid.UUID,
     ) -> AsyncIterator[asyncio.Queue[dict[str, Any]]]:
         sub = _Subscriber(user_id=user_id, queue=asyncio.Queue())
+        replay_bucket = self._prune_replay((position_id, user_id), self._clock())
+        if replay_bucket:
+            for _expires_at, payload in replay_bucket.values():
+                sub.queue.put_nowait(payload)
         bucket = self._subscribers.setdefault(position_id, set())
         bucket.add(sub)
         try:
@@ -53,6 +89,18 @@ class PositionEventHub:
         }
         if candidate_name:
             payload["candidate_name"] = candidate_name
+
+        now = self._clock()
+        key = (position_id, uploader_user_id)
+        replay_bucket = self._prune_replay(key, now)
+        if replay_bucket is None:
+            replay_bucket = OrderedDict()
+            self._replay[key] = replay_bucket
+        replay_bucket[client_id] = (now + self._replay_ttl_seconds, payload)
+        replay_bucket.move_to_end(client_id)
+        while len(replay_bucket) > self._max_replay_per_user:
+            replay_bucket.popitem(last=False)
+
         for sub in list(self._subscribers.get(position_id, ())):
             if sub.user_id == uploader_user_id:
                 sub.queue.put_nowait(payload)
@@ -80,17 +128,27 @@ async def stream_position_sse(
     user_id: uuid.UUID,
     heartbeat_seconds: float = DEFAULT_SSE_HEARTBEAT_SECONDS,
     max_frames: int | None = None,
+    is_session_valid: Callable[[], bool] | None = None,
 ) -> AsyncIterator[str]:
-    """Yield SSE frames and periodic ': ping' heartbeats to keep proxies from timing out."""
+    """Yield SSE frames, initial job replay + sync marker, and periodic ': ping' heartbeats."""
     emitted = 0
     async with hub.subscribe(position_id, user_id) as queue:
-        # Flush initial comment so upstream headers and stream establish immediately.
+        # Drain the synchronous replay snapshot before the first yield so every replayed
+        # job arrives strictly before {"type": "sync"} and live events arrive after.
+        initial_replay = [queue.get_nowait() for _ in range(queue.qsize())]
         yield ": connected\n\n"
+        for replayed in initial_replay:
+            yield f"data: {json.dumps(replayed)}\n\n"
+        yield f"data: {json.dumps({'type': 'sync'})}\n\n"
         emitted += 1
         while max_frames is None or emitted < max_frames:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=heartbeat_seconds)
+                if is_session_valid is not None and not is_session_valid():
+                    break
                 yield f"data: {json.dumps(event)}\n\n"
             except TimeoutError:
+                if is_session_valid is not None and not is_session_valid():
+                    break
                 yield ": ping\n\n"
             emitted += 1

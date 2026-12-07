@@ -64,5 +64,33 @@ describe("GET /api/positions/[id]/events SSE proxy", () => {
     const response = await GET(request, { params: Promise.resolve({ id: "pos-123" }) });
 
     expect(response.status).toBe(401);
+    expect(response.headers.get("Content-Type")).toBe("application/json");
+  });
+
+  it("returns 503 JSON when upstream fetch fails instead of throwing an unhandled 500", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("fetch failed"));
+
+    const request = new Request("http://localhost:3000/api/positions/pos-123/events", {
+      headers: { cookie: "fabrikam_session=abc" },
+    });
+    const response = await GET(request, { params: Promise.resolve({ id: "pos-123" }) });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      detail: "Live updates temporarily unavailable.",
+    });
+  });
+
+  it("handles client-aborted upstream fetches cleanly without throwing", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new DOMException("Aborted", "AbortError"));
+
+    const request = new Request("http://localhost:3000/api/positions/pos-123/events", {
+      signal: controller.signal,
+    });
+    const response = await GET(request, { params: Promise.resolve({ id: "pos-123" }) });
+
+    expect(response.status).toBe(204);
   });
 });

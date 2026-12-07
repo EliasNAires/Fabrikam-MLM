@@ -3,7 +3,17 @@ import logging
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select, update
@@ -11,11 +21,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.adapters.ai import create_ai_client
-from app.adapters.blob import delete_blob, delete_blobs_by_prefix, download_blob, upload_blob
+from app.adapters.blob import (
+    delete_blob,
+    delete_blobs_by_prefix,
+    download_blob,
+    retry_blob_delete,
+    upload_blob,
+)
 from app.adapters.db import get_db_session, get_session_factory
 from app.api.deps import get_current_user, require_manager
 from app.config import Settings, get_settings
 from app.models import Candidate, Position, Report, Template, User
+from app.services.auth import (
+    SESSION_COOKIE_NAME,
+    SESSION_MAX_AGE_SECONDS,
+    verify_session_token,
+)
 from app.services.cv_pipeline import (
     BUSY_REPORT_STATUSES,
     DOCX_CONTENT_TYPE,
@@ -83,6 +104,10 @@ def get_sse_heartbeat_seconds() -> float:
 
 def get_sse_max_frames() -> int | None:
     return None
+
+
+def get_sse_session_max_age_seconds() -> int:
+    return SESSION_MAX_AGE_SECONDS
 
 
 def get_or_create_pipeline() -> CvPipeline:
@@ -260,13 +285,30 @@ async def upload_candidate_cvs(
 @router.get("/events")
 async def stream_position_events(
     position_id: uuid.UUID,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
     event_hub: Annotated[PositionEventHub, Depends(get_event_hub_dependency)],
     heartbeat_seconds: Annotated[float, Depends(get_sse_heartbeat_seconds)],
     max_frames: Annotated[int | None, Depends(get_sse_max_frames)],
+    session_max_age_seconds: Annotated[int, Depends(get_sse_session_max_age_seconds)],
 ) -> StreamingResponse:
     await _require_position(db, position_id)
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+
+    def _is_session_valid() -> bool:
+        if not token:
+            return False
+        return (
+            verify_session_token(
+                token,
+                secret=settings.session_secret,
+                max_age_seconds=session_max_age_seconds,
+            )
+            == user.id
+        )
+
     return StreamingResponse(
         stream_position_sse(
             hub=event_hub,
@@ -274,6 +316,7 @@ async def stream_position_events(
             user_id=user.id,
             heartbeat_seconds=heartbeat_seconds,
             max_frames=max_frames,
+            is_session_valid=_is_session_valid,
         ),
         media_type="text/event-stream",
         headers={
@@ -494,9 +537,10 @@ async def delete_candidate(
         f"positions/{position_id}/reports/{candidate_id}/",
     )
     if blob_ops.delete_prefix is not None:
+        delete_prefix = blob_ops.delete_prefix
         for prefix in prefixes:
             try:
-                await blob_ops.delete_prefix(prefix)
+                await retry_blob_delete(lambda p=prefix: delete_prefix(p))
             except Exception as exc:
                 logger.error(
                     "candidate_blob_prefix_cleanup_failed position_id=%s candidate_id=%s "
@@ -511,7 +555,7 @@ async def delete_candidate(
             blob_ops.delete_prefix is None or not any(path.startswith(p) for p in prefixes)
         ):
             try:
-                await blob_ops.delete(path)
+                await retry_blob_delete(lambda p=path: blob_ops.delete(p))
             except Exception as exc:
                 logger.error(
                     "candidate_blob_cleanup_failed position_id=%s candidate_id=%s error_type=%s",

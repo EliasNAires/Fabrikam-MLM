@@ -1,3 +1,6 @@
+import asyncio
+from collections.abc import Awaitable, Callable
+
 from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from azure.identity.aio import DefaultAzureCredential
 from azure.storage.blob import ContentSettings
@@ -97,3 +100,25 @@ async def delete_blobs_by_prefix(settings: Settings, prefix: str) -> None:
                     pass
         except ResourceNotFoundError:
             pass
+
+
+DEFAULT_BLOB_DELETE_ATTEMPTS = 3
+DEFAULT_BLOB_DELETE_BACKOFF_SECONDS = 0.15
+
+
+async def retry_blob_delete(
+    operation: Callable[[], Awaitable[None]],
+    *,
+    attempts: int = DEFAULT_BLOB_DELETE_ATTEMPTS,
+    base_delay_seconds: float = DEFAULT_BLOB_DELETE_BACKOFF_SECONDS,
+) -> None:
+    """Retry transient Blob Storage deletion errors with short exponential backoff."""
+    total_attempts = max(1, attempts)
+    for attempt in range(1, total_attempts + 1):
+        try:
+            await operation()
+            return
+        except Exception:
+            if attempt >= total_attempts:
+                raise
+            await asyncio.sleep(base_delay_seconds * (2 ** (attempt - 1)))

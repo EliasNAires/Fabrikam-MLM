@@ -47,14 +47,19 @@ export interface UploadBatchResult {
 }
 
 export interface SubscribeOptions {
+  /** Called once when EventSource first opens so the screen can reconcile any gap since initial load. */
+  onOpen?: () => void;
   /** Called when EventSource reconnects after a drop so the screen can re-sync Position state. */
   onReconnect?: () => void;
+  /** Called when the SSE stream terminates due to an expired session (401). */
+  onError?: (error: unknown) => void;
 }
 
 /** Events pushed on a Position's live channel (SSE). */
 export type PositionEvent =
   | { type: "job"; clientId: string; job: JobState; candidateName?: string }
-  | { type: "report"; candidateId: string; status: ReportStatus };
+  | { type: "report"; candidateId: string; status: ReportStatus }
+  | { type: "sync" };
 
 // ---------------------------------------------------------------------------------------
 // Live API mappers & error handling
@@ -406,6 +411,9 @@ function mapWirePositionEvent(raw: unknown): PositionEvent | null {
     }
     return { type: "report", candidateId, status };
   }
+  if (type === "sync") {
+    return { type: "sync" };
+  }
   return null;
 }
 
@@ -420,7 +428,20 @@ export async function deleteCandidate(positionId: string, candidateId: string): 
   assertOk(response, error, "Unable to delete candidate.");
 }
 
-/** Opens the Position's live SSE channel. Calls onReconnect after drops to re-sync Position state. */
+const SSE_INITIAL_BACKOFF_MS = 1_000;
+const SSE_MAX_BACKOFF_MS = 15_000;
+
+async function checkSessionStatus(): Promise<"valid" | "expired" | "unreachable"> {
+  try {
+    const { response } = await api.GET("/api/auth/me");
+    if (response.status === 401) return "expired";
+    return response.ok ? "valid" : "unreachable";
+  } catch {
+    return "unreachable";
+  }
+}
+
+/** Opens the Position's live SSE channel with 401 detection and backoff reconnect on drops. */
 export function subscribeToPosition(
   positionId: string,
   onEvent: (event: PositionEvent) => void,
@@ -429,29 +450,81 @@ export function subscribeToPosition(
   if (typeof EventSource === "undefined") {
     return () => {};
   }
-  const source = new EventSource(`/api/positions/${encodeURIComponent(positionId)}/events`);
+  const url = `/api/positions/${encodeURIComponent(positionId)}/events`;
+  const closedState = EventSource.CLOSED ?? 2;
+  let closed = false;
   let openedOnce = false;
+  let checkingAuth = false;
+  let backoffMs = SSE_INITIAL_BACKOFF_MS;
+  let currentSource: EventSource | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-  source.addEventListener("open", () => {
-    if (openedOnce) {
-      options?.onReconnect?.();
-    } else {
+  const scheduleReconnect = () => {
+    if (closed || reconnectTimer !== null) return;
+    const delay = backoffMs;
+    backoffMs = Math.min(backoffMs * 2, SSE_MAX_BACKOFF_MS);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!closed) connect(true);
+    }, delay);
+  };
+
+  const connect = (isManualReconnect: boolean) => {
+    const source = new EventSource(url);
+    currentSource = source;
+
+    source.addEventListener("open", () => {
+      if (closed || source !== currentSource) return;
+      backoffMs = SSE_INITIAL_BACKOFF_MS;
+      const reconnected = openedOnce || isManualReconnect;
       openedOnce = true;
-    }
-  });
+      if (reconnected) {
+        options?.onReconnect?.();
+      } else {
+        options?.onOpen?.();
+      }
+    });
 
-  source.addEventListener("message", (event) => {
-    try {
-      const parsed: unknown = JSON.parse((event as MessageEvent<string>).data);
-      const mapped = mapWirePositionEvent(parsed);
-      if (mapped) onEvent(mapped);
-    } catch {
-      // Ignore malformed frames cleanly.
-    }
-  });
+    source.addEventListener("message", (event) => {
+      if (closed || source !== currentSource) return;
+      try {
+        const parsed: unknown = JSON.parse((event as MessageEvent<string>).data);
+        const mapped = mapWirePositionEvent(parsed);
+        if (mapped) onEvent(mapped);
+      } catch {
+        // Ignore malformed frames cleanly.
+      }
+    });
+
+    source.addEventListener("error", () => {
+      if (closed || source !== currentSource || source.readyState !== closedState || checkingAuth) {
+        return;
+      }
+      checkingAuth = true;
+      void checkSessionStatus().then((status) => {
+        checkingAuth = false;
+        if (closed || source !== currentSource) return;
+        source.close();
+        if (status === "expired") {
+          closed = true;
+          options?.onError?.(new SessionExpiredError());
+          return;
+        }
+        scheduleReconnect();
+      });
+    });
+  };
+
+  connect(false);
 
   return () => {
-    source.close();
+    closed = true;
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    currentSource?.close();
+    currentSource = null;
   };
 }
 

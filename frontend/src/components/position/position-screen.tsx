@@ -16,7 +16,13 @@ import { useSession } from "@/components/session";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { batchReducer, emptyBatch, hasUnsavedWork, type BatchItem } from "@/lib/batch";
+import {
+  batchReducer,
+  emptyBatch,
+  hasUnsavedWork,
+  isBatchItemInProgress,
+  type BatchItem,
+} from "@/lib/batch";
 import {
   deleteCandidate,
   deletePosition,
@@ -29,7 +35,7 @@ import {
   uploadCvs,
 } from "@/lib/data";
 import { differsFromActiveTemplate, isReportBusy } from "@/lib/status";
-import type { CandidateRow, ReportStatus } from "@/lib/types";
+import type { CandidateRow, PositionDetail, ReportStatus } from "@/lib/types";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
 import { useResource } from "@/lib/use-resource";
 
@@ -47,36 +53,52 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   const router = useRouter();
   const { user, reportError } = useSession();
   const [regenIds, setRegenIds] = useState<string[]>([]);
-  const fetchPosition = useCallback(async () => {
-    const next = await getPosition(positionId);
+  const fetchPosition = useCallback(() => getPosition(positionId), [positionId]);
+  const handlePositionLoaded = useCallback((next: PositionDetail) => {
     if (!next.candidates.some(isBusy)) setRegenIds([]);
-    return next;
-  }, [positionId]);
-  const { data: position, error: loadError, reload, setData: setPosition } = useResource(fetchPosition, reportError);
+  }, []);
+  const { data: position, error: loadError, reload, setData: setPosition } = useResource(
+    fetchPosition,
+    reportError,
+    handlePositionLoaded,
+  );
   const [batch, dispatch] = useReducer(batchReducer, emptyBatch);
-  const candidatesRef = useRef<CandidateRow[]>([]);
+  const batchItemsRef = useRef<BatchItem[]>([]);
+  const inFlightUploadIdsRef = useRef<Set<string>>(new Set());
+  const pendingReconnectIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
-    candidatesRef.current = position?.candidates ?? [];
-  }, [position?.candidates]);
+    batchItemsRef.current = batch.items;
+  }, [batch.items]);
   const [openId, setOpenId] = useState<string | null>(null);
   const [deletingPosition, setDeletingPosition] = useState(false);
   const [candidateToDelete, setCandidateToDelete] = useState<CandidateRow | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [sheetError, setSheetError] = useState<string | null>(null);
 
-  // One live channel per Position. Progress moves only when an event arrives;
-  // reconnect triggers a GET /api/positions/{id} re-sync so no Ready candidate is missed.
+  // One live channel per Position. Replays recent job states on connect/reconnect;
+  // initial open and reconnects re-sync Position state, and unreplayed pending uploads
+  // after a reconnect become retryable so the page never hangs with a stuck leave guard.
   useEffect(() => {
     return subscribeToPosition(
       positionId,
       (event) => {
         if (event.type === "job") {
+          pendingReconnectIdsRef.current?.delete(event.clientId);
           dispatch({ type: "job_event", id: event.clientId, job: event.job, candidateName: event.candidateName });
           if (event.job.kind === "ready") reload();
           return;
         }
-        const nextCandidates = withCandidateStatus(candidatesRef.current, event.candidateId, event.status);
-        candidatesRef.current = nextCandidates;
+        if (event.type === "sync") {
+          const pending = pendingReconnectIdsRef.current;
+          pendingReconnectIdsRef.current = null;
+          if (pending && pending.size > 0) {
+            const lostIds = [...pending].filter((id) => !inFlightUploadIdsRef.current.has(id));
+            if (lostIds.length > 0) {
+              dispatch({ type: "fail_pending", ids: lostIds, message: "Lost connection — Retry" });
+            }
+          }
+          return;
+        }
         setPosition((current) => {
           if (!current) return current;
           const candidates = withCandidateStatus(current.candidates, event.candidateId, event.status);
@@ -87,13 +109,22 @@ export function PositionScreen({ positionId }: { positionId: string }) {
           };
         });
         if (event.status === "ready" || event.status === "failed") {
-          if (!nextCandidates.some(isBusy)) setRegenIds([]);
           reload();
         }
       },
-      { onReconnect: reload },
+      {
+        onOpen: reload,
+        onReconnect: () => {
+          const pendingIds = batchItemsRef.current
+            .filter((item) => isBatchItemInProgress(item) && !inFlightUploadIdsRef.current.has(item.id))
+            .map((item) => item.id);
+          pendingReconnectIdsRef.current = new Set(pendingIds);
+          reload();
+        },
+        onError: reportError,
+      },
     );
-  }, [positionId, reload, setPosition]);
+  }, [positionId, reload, reportError, setPosition]);
 
   useLeaveGuard(
     hasUnsavedWork(batch),
@@ -131,6 +162,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   }
 
   const send = async (items: { clientId: string; file: File; skipCheck: boolean }[]) => {
+    items.forEach(({ clientId }) => inFlightUploadIdsRef.current.add(clientId));
     try {
       const result = await uploadCvs(position.id, items);
       result.rejected.forEach(({ clientId, message }) =>
@@ -139,6 +171,8 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     } catch (error) {
       const message = reportError(error);
       items.forEach(({ clientId }) => dispatch({ type: "job_event", id: clientId, job: { kind: "failed", message } }));
+    } finally {
+      items.forEach(({ clientId }) => inFlightUploadIdsRef.current.delete(clientId));
     }
   };
 
