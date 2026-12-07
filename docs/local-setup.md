@@ -1,6 +1,6 @@
 # Local Development Setup
 
-Day-2 reference for running, configuring, and resetting the **Fabrikam Candidate Report Generator** locally. For system architecture and specs, see [`README.md`](../README.md), [`architecture.md`](architecture.md), [`erd.md`](erd.md), [`sequence.md`](sequence.md), [`cv-to-reports.md`](cv-to-reports.md), and [`template_management.md`](template_management.md).
+Day-2 reference for running, configuring, and resetting the **Fabrikam Candidate Report Generator** locally. For system architecture, specs, and Azure deployment/CI-CD, see [`README.md`](../README.md), [`architecture.md`](architecture.md), [`deployment-and-release.md`](deployment-and-release.md), [`erd.md`](erd.md), [`sequence.md`](sequence.md), [`cv-to-reports.md`](cv-to-reports.md), and [`template_management.md`](template_management.md).
 
 ## 1. Prerequisites & Quickstart
 
@@ -39,17 +39,19 @@ Environment behavior is strictly env-var driven—no `if dev:` branches in busin
 
 | Variable | Local Default | Azure Production | Purpose |
 | :--- | :--- | :--- | :--- |
-| `DATABASE_URL` | `postgresql+asyncpg://fabrikam:...@localhost:5432/fabrikam` | Key Vault secret (PostgreSQL Flexible Server) | Async SQLAlchemy connection |
+| `DATABASE_URL` | `postgresql+asyncpg://fabrikam:...@localhost:5432/fabrikam` | Key Vault secret (PostgreSQL Flexible Server, `ssl=require`) | Async SQLAlchemy connection |
 | `AZURE_STORAGE_CONNECTION_STRING` | `UseDevelopmentStorage=true` | *(unset)* | Local Azurite auth |
-| `AZURE_STORAGE_ACCOUNT_URL` | *(unset)* | `https://<account>.blob.core.windows.net` | Managed Identity (`DefaultAzureCredential`) in Azure |
+| `AZURE_STORAGE_ACCOUNT_URL` | *(unset)* | `https://<account>.blob.core.windows.net` | Backend UAMI (`DefaultAzureCredential`) in Azure |
 | `AZURE_STORAGE_CONTAINER` | `fabrikam-files` | `fabrikam-files` | Private container for CVs, templates, and reports |
 | `MOCK_AI` | `true` | `false` | Uses local mock AI adapter instead of burning the 10k TPM quota |
 | `AI_PROFILE` | `azure` | `azure` | Selects `azure` (provisioned deployment) or `personal` (`PERSONAL_OPENAI_*` for local dev/eval isolation) when `MOCK_AI=false` |
 | `AZURE_OPENAI_*` / `OPENAI_TPM_LIMIT` | Placeholder / `10000` | Endpoint, Key Vault secret, deployment, TPM limit | Server-side Azure OpenAI `/responses` API (`store: false`) |
 | `PERSONAL_OPENAI_*` | Optional (local only) | *(unset)* | Personal `/responses` key/model/base URL used only when `MOCK_AI=false` and `AI_PROFILE=personal` |
 | `SESSION_SECRET` | Dev random string | Key Vault secret | Signs `HttpOnly` session cookies (`itsdangerous`) |
+| `SEED_DEFAULT_PASSWORD` | `fabrikam-dev` (default) | Key Vault secret (non-default) | Password used by idempotent `app.services.seed` for Consultant/Manager accounts |
 | `COOKIE_SECURE` | `false` (HTTP) | `true` (HTTPS) | Cookie `Secure` attribute parity |
-| `BACKEND_URL` | `http://localhost:8000` | Internal Container App FQDN | Server-side Next.js → FastAPI proxy target |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | *(unset — no-op)* | App Insights connection string | Enables `azure-monitor-opentelemetry` telemetry export in Azure |
+| `BACKEND_URL` | `http://localhost:8000` | Internal Container App FQDN | Server-side Next.js → FastAPI proxy target (never `NEXT_PUBLIC_`) |
 
 ### PII & Secret `.gitignore` Guardrails
 
@@ -65,6 +67,7 @@ Root `.gitignore` blocks `.env`, `.env.local`, and all `*.pdf` / `*.docx` files 
 - **Seed local accounts:** `cd backend && uv run python -m app.services.seed` (idempotent; seeds the Consultant and Manager accounts with `SEED_DEFAULT_PASSWORD`, defaulting to `fabrikam-dev`).
 - **API contract type sync (`openapi-typescript` + `openapi-fetch`):** `./dev.sh` dumps FastAPI's OpenAPI spec to `backend/openapi.json` (gitignored, no server boot needed) and runs `npm --prefix frontend run gen:types` to regenerate `frontend/src/lib/api-types.d.ts` (never hand-edit). Frontend code calls the backend through the typed `openapi-fetch` client in `frontend/src/lib/api.ts`.
 - **Proxy & unbuffered SSE:** Standard `/api/:path*` requests proxy to FastAPI via `frontend/next.config.ts` rewrites (`BACKEND_URL`). Live status updates use a dedicated Next.js Route Handler at `frontend/src/app/api/positions/[id]/events/route.ts` that forwards session cookies, streams FastAPI's per-Position SSE endpoint (replay + `sync` + live events + 15s `: ping` heartbeats) without buffering (`Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`), and returns `503` JSON if FastAPI is unreachable (`204` on client abort).
+- **Pre-deploy container packaging test (`compose.prod.yaml`):** Optional Compose override (`docker compose -f compose.yaml -f compose.prod.yaml up --build`) used strictly before Azure deploys—not for daily development—to verify both production Dockerfiles, `backend/entrypoint.sh` migrations/seeding, and Next.js → FastAPI unbuffered SSE proxying locally (see [`deployment-and-release.md`](deployment-and-release.md)).
 
 ## 5. Testing & Verification Gates
 
