@@ -17,6 +17,7 @@ from app.services.template_drafts import (
 
 __all__ = [
     "ActiveFieldOption",
+    "AnchorTarget",
     "ConfirmFieldInput",
     "ConfirmTemplateInput",
     "CoverMetadataAnchor",
@@ -67,14 +68,15 @@ body paragraphs (p0, p1, ...), and table cells (t0_r0_c0, ...).
 Classify outline elements into five buckets:
 1. Untouched boilerplate (firm name, logos, "Candidate Report", "PRIVATE & CONFIDENTIAL",
    static disclaimers, static footers) -> OMIT completely.
-2. Cover / header metadata -> put in cover_metadata with kind in:
-   - "candidate_name": candidate name placeholder on the cover page or page header
-     (e.g., example name "Anna Lindqvist" or "Candidate Name" in cover/header).
+2. Cover / header metadata -> put in cover_metadata (emit ONE entry per occurrence when
+   a cover/header token repeats across header, cover page, and confidentiality notice):
+   - "candidate_name": candidate name placeholder on the cover page AND/OR page header
+     (e.g., example name "Anna Lindqvist" or "Candidate Name" in both header and cover).
    - "job_title": open role title on the cover (e.g., "Chief Executive Officer" or
      inline "For the position of Job Title").
-   - "hiring_company": client/company name on the cover OR inline inside a confidentiality
-     notice (e.g., "Trey Research", "Client", or "[Client Name]"). Always set placeholder
-     to the exact substring to replace when fill_pattern is "inline".
+   - "hiring_company": client/company name on the cover AND inline inside any
+     confidentiality notice (e.g., "Trey Research", "Client", or "[Client Name]"). Always
+     set placeholder to the exact substring to replace when fill_pattern is "inline".
    - "date": report date on the cover (e.g., "March 2025" or "Date"). Detect date_format
      only when an example date is shown (e.g., "MMMM YYYY" for "March 2025",
      "D MMMM YYYY" for "2 November 2026"); otherwise set date_format to null.
@@ -82,20 +84,32 @@ Classify outline elements into five buckets:
 3. CV fields -> put in fields:
    - Use the EXACT visible field label from the document (without trailing colon), NEVER
      prefixed with the section name (put the section heading in `section` instead).
+   - Every field carries `targets`: a non-empty list of XML placement targets
+     (`{anchor, label_anchor, fill_pattern, placeholder}`) for every place in the document
+     where that logical field's value should be written.
    - For sections made of individual labeled fields (e.g., Personal Details with Name,
-     Address, Mobile, Email, or Current Position with Position, Company): emit ONLY the
-     individual scalar fields (`kind: "single"`); do NOT emit a separate field for the
-     section heading itself.
+     Address, Mobile, Email, or Current (Latest) Position with Position, Company): emit
+     ONLY the individual scalar fields (`kind: "single"`, one field per distinct label);
+     do NOT emit a field for the section heading itself and NEVER combine two different
+     labeled fields (such as Position and Company) into one field's `targets`.
+   - MULTI-ANCHOR GROUPING: Put multiple entries in `targets` ONLY when the EXACT SAME
+     logical CV field (same value) appears in multiple places in the document (e.g., Email
+     or Current Position repeated in both a summary block and a Personal Details table).
+     Emit ONE field entry with ALL of its XML placements in `targets` — NEVER emit duplicate
+     field entries and NEVER drop secondary occurrences. Keep genuinely distinct attributes
+     separate even if they share a generic label across sections (e.g., "Dates" in Education
+     vs. "Dates" in Career).
    - For repeating sections (e.g., Education, Courses, Board Memberships, Other,
      Professional Career): emit EXACTLY ONE field per section using the section heading
      as `label` (`kind: "section_list"` for flat repeating items, `kind: "section_nested"`
-     for company -> multiple roles blocks). Set `anchor` to the first prototype entry row
-     and list ALL remaining example/placeholder rows of that section in
+     for company -> multiple roles blocks). Set `targets[0].anchor` to the first prototype
+     entry row and list ALL remaining example/placeholder rows of that section in
      `extra_example_anchors` so the renderer deletes them. NEVER emit separate Role 1 /
      Role 2 / Entry fields.
-   - Use `fill_pattern`: "table_cell" ONLY for `tN_rN_cN` table cells (never for `pN`
-     paragraphs); "label_value" for `Label:\\t` or `Label: value` paragraphs; "inline"
-     for substring replacement; "whole_line" for full-paragraph replacement.
+   - Inside each target, use `fill_pattern`: "table_cell" ONLY for `tN_rN_cN` table cells
+     (never for `pN` paragraphs); "label_value" for `Label:\\t` or `Label: value` paragraphs;
+     "inline" for substring replacement (with `placeholder` set to the exact substring);
+     "whole_line" for full-paragraph replacement.
    - Set `lock: "contact"` ONLY on contact fields (Address, Mobile, Phone, Email,
      LinkedIn); never on Name or section fields. Set `default_rule: "leave_blank"` for
      core/contact fields and `"remove_line"` for optional personal details (Year of birth,
@@ -103,7 +117,8 @@ Classify outline elements into five buckets:
 4. Manual hand-filled slots (e.g., "[Write your comments on the candidate here.]" or
    empty Comments section meant for the consultant to fill in Word) -> emit ONE field
    with `lock: "manual"`, `kind: "single"`, `kind_label: "Filled in by hand"`,
-   `default_rule: "leave_blank"`, `placeholder` set to the verbatim placeholder text.
+   `default_rule: "leave_blank"`, and `targets` containing each slot anchor with
+   `placeholder` set to the verbatim placeholder text.
 5. Generator instructions -> ONLY explicit editorial rules telling how to format or order
    candidate content (e.g., "in chronological order", "most important education in bold").
    Record their exact anchor indices. NEVER classify legal/confidentiality disclaimers or
@@ -155,10 +170,7 @@ TEMPLATE_PARSE_JSON_SCHEMA: dict[str, Any] = {
                     "kind",
                     "kind_label",
                     "section",
-                    "anchor",
-                    "label_anchor",
-                    "fill_pattern",
-                    "placeholder",
+                    "targets",
                     "extra_example_anchors",
                     "lock",
                     "default_rule",
@@ -171,13 +183,33 @@ TEMPLATE_PARSE_JSON_SCHEMA: dict[str, Any] = {
                     },
                     "kind_label": {"type": "string"},
                     "section": {"type": ["string", "null"]},
-                    "anchor": {"type": "string"},
-                    "label_anchor": {"type": ["string", "null"]},
-                    "fill_pattern": {
-                        "type": "string",
-                        "enum": ["whole_line", "label_value", "inline", "table_cell"],
+                    "targets": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": [
+                                "anchor",
+                                "label_anchor",
+                                "fill_pattern",
+                                "placeholder",
+                            ],
+                            "properties": {
+                                "anchor": {"type": "string"},
+                                "label_anchor": {"type": ["string", "null"]},
+                                "fill_pattern": {
+                                    "type": "string",
+                                    "enum": [
+                                        "whole_line",
+                                        "label_value",
+                                        "inline",
+                                        "table_cell",
+                                    ],
+                                },
+                                "placeholder": {"type": ["string", "null"]},
+                            },
+                        },
                     },
-                    "placeholder": {"type": ["string", "null"]},
                     "extra_example_anchors": {"type": "array", "items": {"type": "string"}},
                     "lock": {"type": ["string", "null"], "enum": ["contact", "manual", None]},
                     "default_rule": {"type": "string", "enum": ["leave_blank", "remove_line"]},
@@ -276,21 +308,45 @@ class ActiveFieldOption:
 
 
 @dataclass(frozen=True)
+class AnchorTarget:
+    anchor: str
+    label_anchor: str | None
+    fill_pattern: FillPattern
+    placeholder: str | None = None
+
+    def to_schema_dict(self) -> dict[str, Any]:
+        return {
+            "anchor": self.anchor,
+            "label_anchor": self.label_anchor,
+            "fill_pattern": self.fill_pattern,
+            "placeholder": self.placeholder,
+        }
+
+
+@dataclass(frozen=True)
 class DraftFieldItem:
     key: str
     label: str
     kind: FieldKind
     kind_label: str
     section: str | None
-    anchor: str
-    label_anchor: str | None
-    fill_pattern: FillPattern
-    placeholder: str | None
+    targets: tuple[AnchorTarget, ...]
     extra_example_anchors: tuple[str, ...]
     lock: FieldLock
     matched_key: str | None
     match_kind: MatchKind
     rule: MissingRule
+
+    @property
+    def placeholder(self) -> str | None:
+        for target in self.targets:
+            if target.placeholder is not None:
+                return target.placeholder
+        return None
+
+    @property
+    def target_count(self) -> int:
+        return len(self.targets)
 
 
 @dataclass(frozen=True)
@@ -425,6 +481,38 @@ def _parse_instructions(raw_items: Any) -> tuple[DraftInstruction, ...]:
     return tuple(parsed)
 
 
+def _parse_targets(raw_targets: Any) -> tuple[AnchorTarget, ...]:
+    targets: list[AnchorTarget] = []
+    seen: set[AnchorTarget] = set()
+    for raw_target in raw_targets or []:
+        if not isinstance(raw_target, dict):
+            continue
+        anchor = str(raw_target.get("anchor", "")).strip()
+        if not anchor:
+            continue
+        raw_label_anchor = raw_target.get("label_anchor")
+        label_anchor = (
+            raw_label_anchor.strip()
+            if isinstance(raw_label_anchor, str) and raw_label_anchor.strip()
+            else None
+        )
+        fill_pattern = raw_target.get("fill_pattern")
+        if fill_pattern not in ("whole_line", "label_value", "inline", "table_cell"):
+            fill_pattern = "whole_line"
+        raw_placeholder = raw_target.get("placeholder")
+        placeholder = raw_placeholder if isinstance(raw_placeholder, str) else None
+        target = AnchorTarget(
+            anchor=anchor,
+            label_anchor=label_anchor,
+            fill_pattern=fill_pattern,
+            placeholder=placeholder,
+        )
+        if target not in seen:
+            seen.add(target)
+            targets.append(target)
+    return tuple(targets)
+
+
 def _parse_draft_fields(raw_fields: Any) -> list[DraftFieldItem]:
     used_keys: set[str] = set()
     items: list[DraftFieldItem] = []
@@ -432,25 +520,20 @@ def _parse_draft_fields(raw_fields: Any) -> list[DraftFieldItem]:
         if not isinstance(item, dict):
             continue
         label = str(item.get("label", "")).strip()
-        anchor = str(item.get("anchor", "")).strip()
-        if not label or not anchor:
+        targets = _parse_targets(item.get("targets"))
+        if not label or not targets:
             continue
         kind = item.get("kind")
         if kind not in ("single", "list", "section_list", "section_nested"):
             kind = "single"
         raw_lock = item.get("lock")
         lock: FieldLock = raw_lock if raw_lock in ("contact", "manual") else None
-        fill_pattern = item.get("fill_pattern")
-        if fill_pattern not in ("whole_line", "label_value", "inline", "table_cell"):
-            fill_pattern = "whole_line"
         default_rule: MissingRule = (
             "remove_line"
             if lock is None and item.get("default_rule") == "remove_line"
             else "leave_blank"
         )
         raw_section = item.get("section")
-        raw_label_anchor = item.get("label_anchor")
-        raw_placeholder = item.get("placeholder")
         items.append(
             DraftFieldItem(
                 key=slugify_key(label, used_keys),
@@ -460,12 +543,7 @@ def _parse_draft_fields(raw_fields: Any) -> list[DraftFieldItem]:
                 section=raw_section.strip()
                 if isinstance(raw_section, str) and raw_section.strip()
                 else None,
-                anchor=anchor,
-                label_anchor=raw_label_anchor.strip()
-                if isinstance(raw_label_anchor, str) and raw_label_anchor.strip()
-                else None,
-                fill_pattern=fill_pattern,
-                placeholder=raw_placeholder if isinstance(raw_placeholder, str) else None,
+                targets=targets,
                 extra_example_anchors=tuple(
                     str(a).strip()
                     for a in (item.get("extra_example_anchors") or [])
@@ -733,10 +811,7 @@ def finalize_template_schema(
                 "kind": draft_field.kind,
                 "kind_label": draft_field.kind_label,
                 "section": draft_field.section,
-                "anchor": draft_field.anchor,
-                "label_anchor": draft_field.label_anchor,
-                "fill_pattern": draft_field.fill_pattern,
-                "placeholder": draft_field.placeholder,
+                "targets": [target.to_schema_dict() for target in draft_field.targets],
                 "extra_example_anchors": list(draft_field.extra_example_anchors),
                 "lock": draft_field.lock,
                 "missing_policy": missing_policy,

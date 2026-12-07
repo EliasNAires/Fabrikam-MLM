@@ -92,6 +92,7 @@ class DraftFieldResponse(BaseModel):
     match_kind: MatchKind
     rule: MissingRule
     placeholder: str | None = None
+    target_count: int = Field(ge=1)
 
 
 class DraftInstructionResponse(BaseModel):
@@ -246,6 +247,7 @@ async def upload_template(
                 match_kind=f.match_kind,
                 rule=f.rule,
                 placeholder=f.placeholder,
+                target_count=f.target_count,
             )
             for f in parsed.fields
         ],

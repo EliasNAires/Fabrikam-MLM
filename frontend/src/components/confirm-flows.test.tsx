@@ -184,4 +184,18 @@ describe("Review & confirm a template draft", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cancel · keep v3" }));
     expect(onCancel).toHaveBeenCalledOnce();
   });
+
+  it("shows a multi-place indicator when a field fills multiple locations", () => {
+    const multiDraft: TemplateDraft = {
+      ...draft,
+      fields: draft.fields.map((f) =>
+        f.key === "d-role" ? { ...f, targetCount: 2 } : f,
+      ),
+    };
+    render(<ReviewConfirm draft={multiDraft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+
+    expect(within(rowFor("Current role")).getByText("Single value · 2 places")).toBeInTheDocument();
+    expect(within(rowFor("Notice period")).getByText("Single value")).toBeInTheDocument();
+    expect(within(rowFor("Notice period")).queryByText(/places/)).not.toBeInTheDocument();
+  });
 });

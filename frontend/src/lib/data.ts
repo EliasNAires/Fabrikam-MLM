@@ -126,6 +126,7 @@ function mapDraftField(f: ApiDraftField): DraftField {
     matchKind: f.match_kind,
     rule: f.rule,
     placeholder: f.placeholder ?? null,
+    targetCount: f.target_count,
   };
 }
 

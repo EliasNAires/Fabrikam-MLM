@@ -5,8 +5,10 @@ from typing import Any
 import pytest
 from docx import Document
 
+from app.adapters.ai import MockAIClient
 from app.services.docx_outline import TemplateParseError
 from app.services.templates import (
+    AnchorTarget,
     ConfirmFieldInput,
     ConfirmTemplateInput,
     DraftExpiredError,
@@ -86,10 +88,14 @@ def _parsed_payload_with_fields() -> dict[str, Any]:
                 "kind": "single",
                 "kind_label": "Contact detail",
                 "section": "Personal Details",
-                "anchor": "t0_r0_c1",
-                "label_anchor": "t0_r0_c0",
-                "fill_pattern": "table_cell",
-                "placeholder": None,
+                "targets": [
+                    {
+                        "anchor": "t0_r0_c1",
+                        "label_anchor": "t0_r0_c0",
+                        "fill_pattern": "table_cell",
+                        "placeholder": None,
+                    }
+                ],
                 "extra_example_anchors": [],
                 "lock": "contact",
                 "default_rule": "remove_line",  # lock must override to leave_blank
@@ -99,10 +105,14 @@ def _parsed_payload_with_fields() -> dict[str, Any]:
                 "kind": "single",
                 "kind_label": "Single value",
                 "section": "Personal Details",
-                "anchor": "t0_r1_c1",
-                "label_anchor": "t0_r1_c0",
-                "fill_pattern": "table_cell",
-                "placeholder": None,
+                "targets": [
+                    {
+                        "anchor": "t0_r1_c1",
+                        "label_anchor": "t0_r1_c0",
+                        "fill_pattern": "table_cell",
+                        "placeholder": None,
+                    }
+                ],
                 "extra_example_anchors": [],
                 "lock": None,
                 "default_rule": "leave_blank",
@@ -112,10 +122,14 @@ def _parsed_payload_with_fields() -> dict[str, Any]:
                 "kind": "single",
                 "kind_label": "Single value",
                 "section": "Personal Details",
-                "anchor": "t0_r2_c1",
-                "label_anchor": "t0_r2_c0",
-                "fill_pattern": "table_cell",
-                "placeholder": None,
+                "targets": [
+                    {
+                        "anchor": "t0_r2_c1",
+                        "label_anchor": "t0_r2_c0",
+                        "fill_pattern": "table_cell",
+                        "placeholder": None,
+                    }
+                ],
                 "extra_example_anchors": [],
                 "lock": None,
                 "default_rule": "leave_blank",
@@ -125,10 +139,14 @@ def _parsed_payload_with_fields() -> dict[str, Any]:
                 "kind": "single",
                 "kind_label": "Filled in by hand",
                 "section": "Comments",
-                "anchor": "p1",
-                "label_anchor": None,
-                "fill_pattern": "whole_line",
-                "placeholder": "[Write your comments on the candidate here.]",
+                "targets": [
+                    {
+                        "anchor": "p1",
+                        "label_anchor": None,
+                        "fill_pattern": "whole_line",
+                        "placeholder": "[Write your comments on the candidate here.]",
+                    }
+                ],
                 "extra_example_anchors": [],
                 "lock": "manual",
                 "default_rule": "remove_line",  # lock must override to leave_blank/keep_placeholder
@@ -275,10 +293,14 @@ async def test_pass_2_matches_duplicate_label_fields_by_draft_key() -> None:
                 "kind": "single",
                 "kind_label": "Single value",
                 "section": "Education",
-                "anchor": "p1",
-                "label_anchor": None,
-                "fill_pattern": "label_value",
-                "placeholder": None,
+                "targets": [
+                    {
+                        "anchor": "p1",
+                        "label_anchor": None,
+                        "fill_pattern": "label_value",
+                        "placeholder": None,
+                    }
+                ],
                 "extra_example_anchors": [],
                 "lock": None,
                 "default_rule": "leave_blank",
@@ -288,10 +310,14 @@ async def test_pass_2_matches_duplicate_label_fields_by_draft_key() -> None:
                 "kind": "single",
                 "kind_label": "Single value",
                 "section": "Career",
-                "anchor": "p2",
-                "label_anchor": None,
-                "fill_pattern": "label_value",
-                "placeholder": None,
+                "targets": [
+                    {
+                        "anchor": "p2",
+                        "label_anchor": None,
+                        "fill_pattern": "label_value",
+                        "placeholder": None,
+                    }
+                ],
                 "extra_example_anchors": [],
                 "lock": None,
                 "default_rule": "leave_blank",
@@ -490,3 +516,149 @@ def test_draft_store_enforces_owner_check_and_30m_ttl() -> None:
     now += 1801.0
     with pytest.raises(DraftExpiredError):
         store.get(draft_id, owner_id=owner_id)
+
+
+async def test_multi_anchor_field_persists_all_targets_and_dismiss_omits_all() -> None:
+    parse_payload = {
+        "date_format": None,
+        "cover_metadata": [],
+        "fields": [
+            {
+                "label": "Email",
+                "kind": "single",
+                "kind_label": "Contact detail",
+                "section": "Personal Details",
+                "targets": [
+                    {
+                        "anchor": "p2",
+                        "label_anchor": None,
+                        "fill_pattern": "label_value",
+                        "placeholder": None,
+                    },
+                    {
+                        "anchor": "t0_r0_c1",
+                        "label_anchor": "t0_r0_c0",
+                        "fill_pattern": "table_cell",
+                        "placeholder": None,
+                    },
+                    {
+                        "anchor": "t0_r0_c1",
+                        "label_anchor": "t0_r0_c0",
+                        "fill_pattern": "table_cell",
+                        "placeholder": None,
+                    },
+                ],
+                "extra_example_anchors": [],
+                "lock": "contact",
+                "default_rule": "leave_blank",
+            },
+            {
+                "label": "Current position",
+                "kind": "single",
+                "kind_label": "Single value",
+                "section": "Summary",
+                "targets": [
+                    {
+                        "anchor": "p3",
+                        "label_anchor": None,
+                        "fill_pattern": "inline",
+                        "placeholder": "[Current Role]",
+                    },
+                    {
+                        "anchor": "t0_r1_c1",
+                        "label_anchor": "t0_r1_c0",
+                        "fill_pattern": "table_cell",
+                        "placeholder": None,
+                    },
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "default_rule": "leave_blank",
+            },
+        ],
+        "instructions": [],
+    }
+    ai = RecordingAIClient(parse_result=parse_payload)
+
+    draft = await parse_and_match_template(
+        docx_bytes=_sample_docx(),
+        file_name="multi.docx",
+        active_schema=None,
+        ai_client=ai,
+    )
+
+    assert len(draft.fields) == 2
+    by_label = {f.label: f for f in draft.fields}
+    assert by_label["Email"].targets == (
+        AnchorTarget(anchor="p2", label_anchor=None, fill_pattern="label_value", placeholder=None),
+        AnchorTarget(
+            anchor="t0_r0_c1",
+            label_anchor="t0_r0_c0",
+            fill_pattern="table_cell",
+            placeholder=None,
+        ),
+    )
+    assert len(by_label["Current position"].targets) == 2
+
+    # Confirm keeping Email and dismissing Current position -> Email keeps both targets;
+    # dismissed Current position and all of its targets are omitted.
+    finalized = finalize_template_schema(
+        draft=draft,
+        confirmation=ConfirmTemplateInput(
+            fields=[
+                ConfirmFieldInput(
+                    key=by_label["Email"].key, matched_key=None, rule="leave_blank"
+                ),
+            ],
+            instruction_ids=[],
+        ),
+    )
+
+    assert len(finalized["fields"]) == 1
+    saved_email = finalized["fields"][0]
+    assert saved_email["key"] == "email"
+    assert saved_email["targets"] == [
+        {
+            "anchor": "p2",
+            "label_anchor": None,
+            "fill_pattern": "label_value",
+            "placeholder": None,
+        },
+        {
+            "anchor": "t0_r0_c1",
+            "label_anchor": "t0_r0_c0",
+            "fill_pattern": "table_cell",
+            "placeholder": None,
+        },
+    ]
+
+
+async def test_mock_parser_groups_repeated_cv_fields_from_unseen_docx() -> None:
+    doc = Document()
+    doc.add_paragraph("Candidate Name")
+    doc.add_paragraph("Email:\tanna@example.com")
+    table = doc.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "Candidate Name"
+    table.cell(0, 1).text = ""
+    table.cell(1, 0).text = "Email"
+    table.cell(1, 1).text = ""
+    buf = BytesIO()
+    doc.save(buf)
+
+    draft = await parse_and_match_template(
+        docx_bytes=buf.getvalue(),
+        file_name="repeated_fields.docx",
+        active_schema=None,
+        ai_client=MockAIClient(),
+    )
+
+    assert len(draft.fields) == 2
+    by_label = {f.label: f for f in draft.fields}
+    assert [t.anchor for t in by_label["Candidate Name"].targets] == ["p0", "t0_r0_c1"]
+    assert [t.fill_pattern for t in by_label["Candidate Name"].targets] == [
+        "whole_line",
+        "table_cell",
+    ]
+    assert by_label["Email"].lock == "contact"
+    assert [t.anchor for t in by_label["Email"].targets] == ["p1", "t0_r1_c1"]
+    assert [t.label_anchor for t in by_label["Email"].targets] == [None, "t0_r1_c0"]

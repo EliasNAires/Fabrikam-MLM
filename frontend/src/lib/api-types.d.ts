@@ -307,6 +307,8 @@ export interface components {
             rule: "leave_blank" | "remove_line";
             /** Placeholder */
             placeholder?: string | null;
+            /** Target Count */
+            target_count: number;
         };
         /** DraftInstructionResponse */
         DraftInstructionResponse: {

@@ -308,6 +308,7 @@ describe("frontend data seam (templates)", () => {
               match_kind: "suggested",
               rule: "remove_line",
               placeholder: null,
+              target_count: 2,
             },
           ],
           active_fields: [{ key: "marital_status", label: "Marital status", rule: "remove_line" }],
@@ -327,6 +328,7 @@ describe("frontend data seam (templates)", () => {
     expect(draft.draftId).toBe("d-1");
     expect(draft.instructions).toEqual([{ id: "inst_1", text: "List oldest first", anchors: ["p8"] }]);
     expect(draft.fields[0]?.matchedKey).toBe("marital_status");
+    expect(draft.fields[0]?.targetCount).toBe(2);
 
     try {
       await uploadTemplate(new File(["bytes"], "empty.docx"));

@@ -81,6 +81,8 @@ export interface DraftField {
   matchKind: MatchKind;
   rule: MissingRule;
   placeholder?: string | null;
+  /** Number of XML placement targets in the .docx filled by this logical field. */
+  targetCount?: number;
 }
 
 export interface TemplateDraft {

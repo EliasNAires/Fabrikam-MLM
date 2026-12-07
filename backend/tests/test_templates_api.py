@@ -416,3 +416,73 @@ async def test_confirm_cleans_up_blob_when_db_commit_fails(
     # Ensure no Template row was persisted
     saved = await db_session.scalars(Template.__table__.select())
     assert list(saved.all()) == []
+
+
+async def test_repeated_cv_field_produces_single_review_row_and_persists_all_targets(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    seeded_users: dict[str, User],
+    fake_blobs: tuple[dict[str, bytes], list[str]],
+    draft_store: DraftStore,
+) -> None:
+    await _login(api_client, MANAGER_EMAIL)
+
+    doc = Document()
+    doc.add_paragraph("Candidate Name")
+    doc.add_paragraph("Email:\tanna@example.com")
+    table = doc.add_table(rows=3, cols=2)
+    table.cell(0, 0).text = "Candidate Name"
+    table.cell(0, 1).text = ""
+    table.cell(1, 0).text = "Email"
+    table.cell(1, 1).text = ""
+    table.cell(2, 0).text = "Location"
+    table.cell(2, 1).text = ""
+    buf = BytesIO()
+    doc.save(buf)
+
+    up = await api_client.post(
+        "/api/templates/upload",
+        files={"file": ("multi_anchor.docx", buf.getvalue(), DOCX_MIME)},
+    )
+    assert up.status_code == 200
+    draft = up.json()
+
+    # Repeated fields appear as ONE row each with target_count == 2
+    assert [f["label"] for f in draft["fields"]] == ["Candidate Name", "Email", "Location"]
+    by_label = {f["label"]: f for f in draft["fields"]}
+    assert by_label["Candidate Name"]["target_count"] == 2
+    assert by_label["Email"]["target_count"] == 2
+    assert by_label["Location"]["target_count"] == 1
+
+    # Dismiss Candidate Name, keep Email and Location
+    kept = [
+        {"key": f["key"], "matched_key": None, "rule": f["rule"]}
+        for f in draft["fields"]
+        if f["label"] != "Candidate Name"
+    ]
+    confirm = await api_client.post(
+        f"/api/templates/drafts/{draft['draft_id']}/confirm",
+        json={"fields": kept, "instruction_ids": []},
+    )
+    assert confirm.status_code == 201
+    created_id = uuid.UUID(confirm.json()["id"])
+
+    saved_template = await db_session.get(Template, created_id)
+    assert saved_template is not None
+    saved_fields = saved_template.schema["fields"]
+    assert [f["label"] for f in saved_fields] == ["Email", "Location"]
+    assert saved_fields[0]["targets"] == [
+        {
+            "anchor": "p1",
+            "label_anchor": None,
+            "fill_pattern": "label_value",
+            "placeholder": None,
+        },
+        {
+            "anchor": "t0_r1_c1",
+            "label_anchor": "t0_r1_c0",
+            "fill_pattern": "table_cell",
+            "placeholder": None,
+        },
+    ]
+    assert len(saved_fields[1]["targets"]) == 1

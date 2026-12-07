@@ -6,7 +6,9 @@ import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.adapters.ai import MockAIClient
 from app.adapters.db import get_db_session
+from app.api.templates import get_ai_client_dependency
 from app.main import app
 from app.models import Base, User
 from app.services.auth import hash_password, normalize_email
@@ -104,6 +106,7 @@ async def api_client(
         yield db_session
 
     app.dependency_overrides[get_db_session] = _override_db
+    app.dependency_overrides[get_ai_client_dependency] = MockAIClient
     transport = httpx.ASGITransport(app=app)
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

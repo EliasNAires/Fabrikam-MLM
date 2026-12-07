@@ -197,6 +197,11 @@ export function ReviewConfirm({ draft, onConfirm, onCancel }: ReviewConfirmProps
                   <div className="min-w-0">
                     <p className={cn("text-sm font-medium", dismissed && "line-through text-muted-foreground")}>
                       {slot.label}
+                      {(slot.targetCount ?? 1) > 1 && (
+                        <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                          · {slot.targetCount} places
+                        </span>
+                      )}
                     </p>
                     {slot.placeholder && (
                       <p className="mt-0.5 truncate text-xs text-muted-foreground">{slot.placeholder}</p>
@@ -373,11 +378,13 @@ function FieldRow({
 }) {
   const needsLook = !dismissed && field.matchKind === "suggested" && !checked;
   const isSection = field.kind === "section_list" || field.kind === "section_nested";
+  const placeCount = field.targetCount ?? 1;
+  const subtitle = placeCount > 1 ? `${field.kindLabel} · ${placeCount} places` : field.kindLabel;
   return (
     <TableRow className={cn("hover:bg-transparent", dismissed && "bg-muted/40 opacity-70")}>
       <TableCell className="py-3 pl-4">
         <p className={cn("text-sm font-medium", dismissed && "line-through text-muted-foreground")}>{field.label}</p>
-        <p className="text-xs text-muted-foreground">{field.kindLabel}</p>
+        <p className="text-xs text-muted-foreground">{subtitle}</p>
       </TableCell>
       {hasActiveVersion && (
         <TableCell>
