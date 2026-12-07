@@ -71,7 +71,7 @@ Every paragraph or table cell in an uploaded `.docx` falls into one of five buck
 
 1. **Untouched Boilerplate** (logos, `"CONFIDENTIAL"`, disclaimers) — omitted from `TEMPLATE.schema`; renderer never mutates it.
 2. **Cover / Header Metadata** (`Candidate Name` on cover/header, `Job Title`, `Hiring Company` including inline confidentiality notices, `Date`, `Prepared by`) — auto-filled at generation time; `date_format` (e.g., `2 November 2026` vs. `March 2025`, or `null` when no example date is present) is stored in `TEMPLATE.schema`.
-3. **CV Field** (scalar fields and repeating/nested list sections) — extracted from candidate CVs and populated using XML node cloning for lists. Extra example rows in lists are recorded for deletion at render time.
+3. **CV Field** (scalar fields and repeating/nested list sections) — extracted from candidate CVs and populated using XML node cloning for lists. Each logical CV field stores a non-empty `targets[]` list of `{anchor, label_anchor, fill_pattern, placeholder}` entries so repeated occurrences of the same logical field (for example, `Email` or `Current Position` appearing in both a summary block and a details table) group under a single field entry and populate every placement, while distinct labeled fields stay separate. Extra example rows in lists are recorded in `extra_example_anchors` for deletion at render time.
 4. **Manual Slot (`lock: "manual"`)** (e.g., `[Write your comments on the candidate here.]`) — skipped during CV extraction, locked in Review UI, kept verbatim in Word, and excluded from `REPORT.blank_fields`.
 5. **Generator Instruction** (e.g., *"oldest-first chronological order"*, *"bold the main degree"*) — saved as template-scoped rules for this version only, alongside their XML paragraph indices so the renderer strips them from the final report.
 
@@ -114,7 +114,7 @@ flowchart LR
 
 * **In-memory draft store:** Holds `{draft_id, docx_bytes, file_name, parsed_schema, uploaded_by, expires_at}` in FastAPI RAM with a **30-minute TTL**.
 * **Ownership & expiry:** Only the Manager who uploaded `draft_id` can confirm or cancel it. Confirming an expired draft returns `404`/`410` so the UI prompts a fresh upload.
-* **Dismiss + Undo:** On the Review & Confirm screen, detected fields, manual slots, and generator instructions are displayed in separate groups. Managers can **Dismiss** any falsely detected item (with **Undo** before Confirm); dismissed items are omitted from `TEMPLATE.schema` and remain untouched boilerplate in Word. Confirm stays disabled if zero fields remain.
+* **Dismiss + Undo & Multi-Place Visibility:** On the Review & Confirm screen, detected fields, manual slots, and generator instructions are displayed in separate groups. Fields that fill multiple locations in the `.docx` display a subtle placement count (e.g., `Single value · 2 places`) so the Manager can verify repeated placements were grouped intentionally. Managers can **Dismiss** any falsely detected item (with **Undo** before Confirm); dismissed items—including all of their XML `targets`—are omitted from `TEMPLATE.schema` and remain untouched boilerplate in Word. Confirm stays disabled if zero CV fields remain.
 * **Write ordering on Confirm:** Upload `.docx` to Azure Blob Storage (`templates/{template_id}.docx`) *before* committing the PostgreSQL transaction (cleaning up the blob if the DB commit fails).
 
 ---
@@ -129,6 +129,6 @@ flowchart LR
 
 ## 6. Three-Track Verification Strategy
 
-1. **Track 1 — Automated Tests (`MOCK_AI=true`):** Deterministic mock parser behind the AI provider boundary; runs real `python-docx` validation and outline extraction to test draft lifecycle, Dismiss, locks, atomic switching, and `403` role boundaries in `uv run pytest`, `npm test`, and `npm run build`.
-2. **Track 2 — Pre-Task 6 Live Sanity Check (`MOCK_AI=false`):** Executed via `AI_PROFILE=personal` (mirroring the provisioned model snapshot to protect the 10k TPM quota) or `AI_PROFILE=azure` against Fabrikam's template versions, verifying anchor indices, `Marital status` → `Family status` matching, `contact`/`manual` locks, `date_format`, and instruction stripping.
+1. **Track 1 — Automated Tests (`MOCK_AI=true`):** Deterministic mock parser behind the AI provider boundary (also enforced in API test fixtures regardless of local `.env`) so `uv run pytest`, `npm test`, and `npm run build` run real `python-docx` validation and outline extraction while testing multi-anchor grouping, draft lifecycle, Dismiss, locks, atomic switching, and `403` role boundaries with zero network calls.
+2. **Track 2 — Pre-Task 6 Live Sanity Check (`MOCK_AI=false`):** Executed via `AI_PROFILE=personal` (mirroring the provisioned `gpt-5.1-2025-11-13` snapshot to protect the 10k TPM quota) or `AI_PROFILE=azure` against Fabrikam's template versions plus unseen repeated-field templates, verifying cover/header and field `targets[]` anchors, `Marital status` → `Family status` matching, `contact`/`manual` locks, `date_format`, multi-anchor grouping, and instruction stripping.
 3. **Track 3 — Post-Deploy Calibration & Precision Benchmark:** Evaluate parser precision/recall against synthetic unseen `.docx` templates (varied layouts, renamed labels, ambiguous boilerplate vs. instructions) to tune prompts and confidence cut-offs.
