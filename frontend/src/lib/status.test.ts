@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isReportBusy, jobStatusView, reportStatusView } from "./status";
+import { differsFromActiveTemplate, isReportBusy, jobStatusView, reportStatusView } from "./status";
 
 describe("upload job status → UI", () => {
   it("names the in-progress stages in the user's words", () => {
@@ -69,5 +69,12 @@ describe("saved report status → UI", () => {
   it("uses the same stage labels while a report regenerates", () => {
     expect(reportStatusView("extracting")).toMatchObject({ label: "Reading CV", stage: "reading" });
     expect(reportStatusView("ready")).toMatchObject({ label: "Ready", tone: "success", stage: "done" });
+  });
+
+  it("flags reports whose template version differs from an active template (upgrade or rollback)", () => {
+    expect(differsFromActiveTemplate(1, 2)).toBe(true);
+    expect(differsFromActiveTemplate(2, 1)).toBe(true);
+    expect(differsFromActiveTemplate(2, 2)).toBe(false);
+    expect(differsFromActiveTemplate(1, 0)).toBe(false);
   });
 });

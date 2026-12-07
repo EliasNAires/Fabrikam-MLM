@@ -50,6 +50,11 @@ export function isReportBusy(status: ReportStatus): boolean {
   return status !== "ready" && status !== "failed";
 }
 
+/** True when an active template exists and the report was built with a different version (upgrade or rollback). */
+export function differsFromActiveTemplate(templateVersion: number, activeTemplateVersion: number): boolean {
+  return activeTemplateVersion > 0 && templateVersion !== activeTemplateVersion;
+}
+
 /** A saved report (only regenerations move it out of Ready). */
 export function reportStatusView(status: ReportStatus): StatusView {
   switch (status) {

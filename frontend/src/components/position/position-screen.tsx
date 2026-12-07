@@ -26,20 +26,32 @@ import {
   subscribeToPosition,
   uploadCvs,
 } from "@/lib/data";
-import { isReportBusy } from "@/lib/status";
-import type { CandidateRow } from "@/lib/types";
+import { differsFromActiveTemplate, isReportBusy } from "@/lib/status";
+import type { CandidateRow, ReportStatus } from "@/lib/types";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
 import { useResource } from "@/lib/use-resource";
 
 const isBusy = (c: CandidateRow) => isReportBusy(c.status);
 
+function withCandidateStatus(
+  candidates: CandidateRow[],
+  candidateId: string,
+  status: ReportStatus,
+): CandidateRow[] {
+  return candidates.map((c) => (c.id === candidateId ? { ...c, status } : c));
+}
+
 export function PositionScreen({ positionId }: { positionId: string }) {
   const router = useRouter();
   const { user, reportError } = useSession();
-  const fetchPosition = useCallback(() => getPosition(positionId), [positionId]);
+  const [regenIds, setRegenIds] = useState<string[]>([]);
+  const fetchPosition = useCallback(async () => {
+    const next = await getPosition(positionId);
+    if (!next.candidates.some(isBusy)) setRegenIds([]);
+    return next;
+  }, [positionId]);
   const { data: position, error: loadError, reload, setData: setPosition } = useResource(fetchPosition, reportError);
   const [batch, dispatch] = useReducer(batchReducer, emptyBatch);
-  const [regenIds, setRegenIds] = useState<string[]>([]);
   const candidatesRef = useRef<CandidateRow[]>([]);
   useEffect(() => {
     candidatesRef.current = position?.candidates ?? [];
@@ -61,18 +73,17 @@ export function PositionScreen({ positionId }: { positionId: string }) {
           if (event.job.kind === "ready") reload();
           return;
         }
-        const nextCandidates = candidatesRef.current.map((c) =>
-          c.id === event.candidateId ? { ...c, status: event.status } : c,
-        );
+        const nextCandidates = withCandidateStatus(candidatesRef.current, event.candidateId, event.status);
         candidatesRef.current = nextCandidates;
-        setPosition((current) =>
-          current && {
+        setPosition((current) => {
+          if (!current) return current;
+          const candidates = withCandidateStatus(current.candidates, event.candidateId, event.status);
+          return {
             ...current,
-            candidates: current.candidates.map((c) =>
-              c.id === event.candidateId ? { ...c, status: event.status } : c,
-            ),
-          },
-        );
+            candidates,
+            readyCount: candidates.filter((c) => c.status === "ready").length,
+          };
+        });
         if (event.status === "ready" || event.status === "failed") {
           if (!nextCandidates.some(isBusy)) setRegenIds([]);
           reload();
@@ -168,12 +179,9 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   const candidates = [...position.candidates].sort(
     (a, b) => Number(newIds.includes(b.id)) - Number(newIds.includes(a.id)),
   );
-  const outdated =
-    position.activeTemplateVersion > 0
-      ? position.candidates.filter(
-          (c) => c.status === "ready" && c.templateVersion !== position.activeTemplateVersion,
-        )
-      : [];
+  const mismatched = position.candidates.filter(
+    (c) => c.status === "ready" && differsFromActiveTemplate(c.templateVersion, position.activeTemplateVersion),
+  );
   const openCandidate = position.candidates.find((c) => c.id === openId) ?? null;
   const isEmpty = position.candidates.length === 0 && batch.items.length === 0;
 
@@ -182,11 +190,11 @@ export function PositionScreen({ positionId }: { positionId: string }) {
       <PositionHeader
         position={position}
         role={user.role}
-        canRegenerateAll={outdated.length > 0}
+        canRegenerateAll={mismatched.length > 0}
         regenerating={regenerating.length > 0}
         showUpload={!isEmpty}
         onUpload={upload}
-        onRegenerateAll={() => regenerate(outdated, setActionError, { bulk: true })}
+        onRegenerateAll={() => regenerate(mismatched, setActionError, { bulk: true })}
         onDelete={() => setDeletingPosition(true)}
       />
 

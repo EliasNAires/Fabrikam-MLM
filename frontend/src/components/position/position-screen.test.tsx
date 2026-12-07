@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PositionScreen } from "./position-screen";
 import type { PositionEvent } from "@/lib/data";
-import type { PositionDetail, User } from "@/lib/types";
+import type { CandidateRow, PositionDetail, User } from "@/lib/types";
 
 const consultantUser: User = {
   id: "u-1",
@@ -66,6 +66,22 @@ vi.mock("@/lib/data", async () => {
   };
 });
 
+function baseCandidate(overrides: Partial<CandidateRow> = {}): CandidateRow {
+  return {
+    id: "cand-1",
+    fullName: "Henrik Dahl",
+    headline: "COO · Nordic Energy",
+    status: "ready",
+    templateVersion: 2,
+    preparedByEmail: consultantUser.email,
+    generatedAt: "2026-12-07T01:00:00Z",
+    reportFileName: "Henrik_Dahl.docx",
+    blankFields: [],
+    duplicateOf: [],
+    ...overrides,
+  };
+}
+
 function basePosition(overrides: Partial<PositionDetail> = {}): PositionDetail {
   return {
     id: "pos-1",
@@ -104,18 +120,7 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
       },
     );
 
-    const readyCandidate = {
-      id: "cand-1",
-      fullName: "Henrik Dahl",
-      headline: "COO · Nordic Energy",
-      status: "ready" as const,
-      templateVersion: 2,
-      preparedByEmail: consultantUser.email,
-      generatedAt: "2026-12-07T01:00:00Z",
-      reportFileName: "Henrik_Dahl.docx",
-      blankFields: [],
-      duplicateOf: [],
-    };
+    const readyCandidate = baseCandidate();
 
     mocks.getPosition
       .mockResolvedValueOnce(basePosition())
@@ -204,50 +209,50 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     );
   });
 
-  it("offers Regenerate all after a template rollback and clears finished regenIds before another run", async () => {
+  it("offers Regenerate all after a template rollback, disables ZIP while no reports are ready, and clears regenIds after SSE drop/reconnect", async () => {
     const user = userEvent.setup();
     let emitEvent: ((ev: PositionEvent) => void) | null = null;
+    let triggerReconnect: (() => void) | null = null;
     mocks.subscribeToPosition.mockImplementation(
-      (_id: string, onEvent: (ev: PositionEvent) => void) => {
+      (
+        _id: string,
+        onEvent: (ev: PositionEvent) => void,
+        options?: { onReconnect?: () => void },
+      ) => {
         emitEvent = onEvent;
+        triggerReconnect = options?.onReconnect ?? null;
         return () => {};
       },
     );
 
-    const candA = {
-      id: "cand-a",
-      fullName: "Henrik Dahl",
-      headline: "COO · Nordic Energy",
-      status: "ready" as const,
-      templateVersion: 2,
-      preparedByEmail: consultantUser.email,
-      generatedAt: "2026-12-07T01:00:00Z",
-      reportFileName: "Henrik_Dahl.docx",
-      blankFields: [],
-      duplicateOf: [],
-    };
-    const candB = {
+    const candA = baseCandidate({ id: "cand-a", fullName: "Henrik Dahl", templateVersion: 2 });
+    const candB = baseCandidate({
       id: "cand-b",
       fullName: "Maya Soren",
       headline: "VP Finance · Boreal Group",
-      status: "ready" as const,
       templateVersion: 1,
-      preparedByEmail: consultantUser.email,
-      generatedAt: "2026-12-07T01:00:00Z",
       reportFileName: "Maya_Soren.docx",
-      blankFields: [],
-      duplicateOf: [],
-    };
+    });
 
     // Active template was rolled back from v2 -> v1; candA (v2) differs from active (v1)
-    mocks.getPosition.mockResolvedValue(
-      basePosition({
-        activeTemplateVersion: 1,
-        candidateCount: 2,
-        readyCount: 2,
-        candidates: [candA, candB],
-      }),
-    );
+    // Start with candB already failed so candA is the sole Ready report
+    mocks.getPosition
+      .mockResolvedValueOnce(
+        basePosition({
+          activeTemplateVersion: 1,
+          candidateCount: 2,
+          readyCount: 1,
+          candidates: [candA, { ...candB, status: "failed" }],
+        }),
+      )
+      .mockResolvedValue(
+        basePosition({
+          activeTemplateVersion: 1,
+          candidateCount: 2,
+          readyCount: 2,
+          candidates: [{ ...candA, templateVersion: 1, status: "ready" }, candB],
+        }),
+      );
     mocks.regenerateReports.mockResolvedValue(undefined);
 
     render(
@@ -263,16 +268,18 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
       expect(mocks.regenerateReports).toHaveBeenCalledWith("pos-1", ["cand-a"], { bulk: true }),
     );
 
-    // Live SSE advances candA to extracting -> ready; panel opens then closes
+    // Live SSE moves the sole Ready report into extracting -> Download all (.zip) disables live
     act(() => {
       emitEvent?.({ type: "report", candidateId: "cand-a", status: "extracting" });
     });
     expect(screen.getByRole("region", { name: "Regenerating reports" })).toHaveTextContent(
       "Henrik Dahl",
     );
+    expect(screen.getByRole("button", { name: /download all \(\.zip\)/i })).toBeDisabled();
 
+    // Simulate candA finishing during an SSE drop and reconciling via onReconnect reload (no ready SSE frame)
     act(() => {
-      emitEvent?.({ type: "report", candidateId: "cand-a", status: "ready" });
+      triggerReconnect?.();
     });
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "Regenerating reports" })).not.toBeInTheDocument(),
@@ -297,30 +304,17 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
       },
     );
 
-    const cand = {
-      id: "cand-1",
-      fullName: "Henrik Dahl",
-      headline: "COO · Nordic Energy",
-      status: "ready" as const,
-      templateVersion: 2,
-      preparedByEmail: consultantUser.email,
-      generatedAt: "2026-12-07T01:00:00Z",
-      reportFileName: "Henrik_Dahl.docx",
+    const cand = baseCandidate({
       blankFields: ["Mobile", "Nationality"],
       duplicateOf: ["daniel.okafor@fabrikam.example"],
-    };
-    const failedCand = {
+    });
+    const failedCand = baseCandidate({
       id: "cand-2",
       fullName: "Lukas Berg",
       headline: "VP Engineering · Nordic Cloud",
-      status: "failed" as const,
-      templateVersion: 2,
-      preparedByEmail: consultantUser.email,
-      generatedAt: "2026-12-07T01:00:00Z",
+      status: "failed",
       reportFileName: "Lukas_Berg.docx",
-      blankFields: [],
-      duplicateOf: [],
-    };
+    });
 
     mocks.getPosition.mockResolvedValue(
       basePosition({
@@ -400,20 +394,7 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
       basePosition({
         candidateCount: 1,
         readyCount: 0,
-        candidates: [
-          {
-            id: "cand-1",
-            fullName: "Henrik Dahl",
-            headline: "COO · Nordic Energy",
-            status: "failed",
-            templateVersion: 2,
-            preparedByEmail: consultantUser.email,
-            generatedAt: "2026-12-07T01:00:00Z",
-            reportFileName: "Henrik_Dahl.docx",
-            blankFields: [],
-            duplicateOf: [],
-          },
-        ],
+        candidates: [baseCandidate({ status: "failed" })],
       }),
     );
 
@@ -433,18 +414,7 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     const user = userEvent.setup();
     mocks.subscribeToPosition.mockReturnValue(() => {});
 
-    const cand = {
-      id: "cand-1",
-      fullName: "Henrik Dahl",
-      headline: "COO · Nordic Energy",
-      status: "ready" as const,
-      templateVersion: 2,
-      preparedByEmail: managerUser.email,
-      generatedAt: "2026-12-07T01:00:00Z",
-      reportFileName: "Henrik_Dahl.docx",
-      blankFields: [],
-      duplicateOf: [],
-    };
+    const cand = baseCandidate({ preparedByEmail: managerUser.email });
     mocks.getPosition
       .mockResolvedValueOnce(
         basePosition({

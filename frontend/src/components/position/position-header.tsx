@@ -12,7 +12,7 @@ import type { PositionDetail, Role } from "@/lib/types";
 interface PositionHeaderProps {
   position: PositionDetail;
   role: Role;
-  /** Some reports were made with an older template: offer Regenerate all. */
+  /** Some reports were made with a different template version than active: offer Regenerate all. */
   canRegenerateAll: boolean;
   regenerating: boolean;
   /** Hidden while the empty-state dropzone is already on screen. */

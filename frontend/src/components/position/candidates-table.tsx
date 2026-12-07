@@ -15,7 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { reportDownloadUrl } from "@/lib/data";
 import { plural } from "@/lib/format";
-import { isReportBusy, reportStatusView } from "@/lib/status";
+import { differsFromActiveTemplate, isReportBusy, reportStatusView } from "@/lib/status";
 import type { CandidateRow, Role } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -81,8 +81,7 @@ export function CandidatesTable({ candidates, newCandidateIds, ...actions }: Can
               </TableCell>
               <TableCell
                 className={cn(
-                  actions.activeTemplateVersion > 0 &&
-                    candidate.templateVersion !== actions.activeTemplateVersion &&
+                  differsFromActiveTemplate(candidate.templateVersion, actions.activeTemplateVersion) &&
                     "text-muted-foreground",
                 )}
               >
@@ -143,7 +142,7 @@ export function CandidateActions({
   onDelete,
 }: Omit<CandidatesTableProps, "candidates" | "newCandidateIds"> & { candidate: CandidateRow }) {
   const busy = isReportBusy(candidate.status);
-  const differsFromActive = activeTemplateVersion > 0 && candidate.templateVersion !== activeTemplateVersion;
+  const differsFromActive = differsFromActiveTemplate(candidate.templateVersion, activeTemplateVersion);
   return (
     <div className="flex items-center justify-end gap-1.5">
       {(differsFromActive || candidate.status === "failed") && !busy && (
