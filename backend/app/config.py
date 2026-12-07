@@ -42,7 +42,7 @@ class Settings(BaseSettings):
 
     personal_openai_base_url: str = "https://api.openai.com/v1"
     personal_openai_api_key: str = ""
-    personal_openai_model: str = "gpt-4.1-mini"
+    personal_openai_model: str = "gpt-5.1-2025-11-13"
     personal_openai_tpm_limit: int = 100000
 
     session_secret: str
