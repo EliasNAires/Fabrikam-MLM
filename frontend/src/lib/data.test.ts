@@ -3,6 +3,7 @@ import {
   cancelTemplateDraft,
   confirmTemplateDraft,
   createPosition,
+  deleteCandidate,
   deletePosition,
   DraftExpiredError,
   getPosition,
@@ -10,12 +11,17 @@ import {
   listPositions,
   listTemplates,
   reactivateTemplate,
+  regenerateReports,
+  replaceCv,
   SessionExpiredError,
   signIn,
   signOut,
+  subscribeToPosition,
   TemplateParseError,
   updatePosition,
+  uploadCvs,
   uploadTemplate,
+  type PositionEvent,
 } from "./data";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -423,5 +429,162 @@ describe("frontend data seam (templates)", () => {
     const postReq = fetchMock.mock.calls[1]?.[0] as Request;
     expect(postReq.method).toBe("POST");
     expect(postReq.url).toContain("/api/templates/t-1/reactivate");
+  });
+});
+
+describe("frontend data seam (CV pipeline, regeneration, deletion & SSE)", () => {
+  it("uploadCvs posts FormData with client_ids and skip_validation and returns rejected items", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            batch_id: "b-1",
+            accepted: ["cid-1"],
+            rejected: [
+              {
+                client_id: "cid-2",
+                file_name: "bad.pdf",
+                code: "not_pdf",
+                message: '"bad.pdf" is not a valid PDF file.',
+              },
+            ],
+          },
+          202,
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse({ detail: "Not authenticated." }, 401));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await uploadCvs("pos-1", [
+      { clientId: "cid-1", file: new File(["%PDF-1.4"], "good.pdf"), skipCheck: false },
+      { clientId: "cid-2", file: new File(["nope"], "bad.pdf"), skipCheck: false },
+    ]);
+
+    expect(res).toEqual({
+      accepted: ["cid-1"],
+      rejected: [{ clientId: "cid-2", message: '"bad.pdf" is not a valid PDF file.' }],
+    });
+    const req = fetchMock.mock.calls[0]?.[0] as Request;
+    expect(req.method).toBe("POST");
+    expect(req.url).toContain("/api/positions/pos-1/candidates/upload");
+
+    await expect(
+      uploadCvs("pos-1", [{ clientId: "cid-3", file: new File(["%PDF"], "a.pdf"), skipCheck: true }]),
+    ).rejects.toBeInstanceOf(SessionExpiredError);
+  });
+
+  it("regenerateReports hits single endpoint for 1 candidate and bulk endpoint for multiple", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ queued_ids: ["c-1"], skipped_ids: [] }, 202))
+      .mockResolvedValueOnce(jsonResponse({ queued_ids: ["c-1", "c-2"], skipped_ids: [] }, 202));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await regenerateReports("pos-1", ["c-1"]);
+    const singleReq = fetchMock.mock.calls[0]?.[0] as Request;
+    expect(singleReq.method).toBe("POST");
+    expect(singleReq.url).toContain("/api/positions/pos-1/candidates/c-1/regenerate");
+
+    await regenerateReports("pos-1", ["c-1", "c-2"]);
+    const bulkReq = fetchMock.mock.calls[1]?.[0] as Request;
+    expect(bulkReq.method).toBe("POST");
+    expect(bulkReq.url).toContain("/api/positions/pos-1/regenerate");
+    expect(await bulkReq.json()).toEqual({ candidate_ids: ["c-1", "c-2"] });
+  });
+
+  it("replaceCv uploads new PDF and deleteCandidate calls DELETE", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ queued_ids: ["c-1"], skipped_ids: [] }, 202))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(jsonResponse({ detail: "Manager role required." }, 403));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await replaceCv("pos-1", "c-1", new File(["%PDF-1.4"], "updated.pdf"));
+    const replaceReq = fetchMock.mock.calls[0]?.[0] as Request;
+    expect(replaceReq.method).toBe("POST");
+    expect(replaceReq.url).toContain("/api/positions/pos-1/candidates/c-1/cv");
+
+    await deleteCandidate("pos-1", "c-1");
+    const delReq = fetchMock.mock.calls[1]?.[0] as Request;
+    expect(delReq.method).toBe("DELETE");
+    expect(delReq.url).toContain("/api/positions/pos-1/candidates/c-1");
+
+    await expect(deleteCandidate("pos-1", "c-1")).rejects.toThrow("Manager role required.");
+  });
+
+  it("subscribeToPosition maps SSE frames and invokes onReconnect after a reconnect", () => {
+    const listeners = new Map<string, ((ev: Event) => void)[]>();
+    let closed = false;
+    let openedUrl = "";
+
+    class FakeEventSource {
+      constructor(url: string) {
+        openedUrl = url;
+      }
+      addEventListener(type: string, cb: (ev: Event) => void) {
+        listeners.set(type, [...(listeners.get(type) ?? []), cb]);
+      }
+      close() {
+        closed = true;
+      }
+    }
+    vi.stubGlobal("EventSource", FakeEventSource);
+
+    const events: PositionEvent[] = [];
+    let reconnects = 0;
+    const unsubscribe = subscribeToPosition("pos-1", (ev) => events.push(ev), {
+      onReconnect: () => {
+        reconnects += 1;
+      },
+    });
+
+    expect(openedUrl).toBe("/api/positions/pos-1/events");
+
+    // First open does not trigger reconnect; second open (after drop) does
+    listeners.get("open")?.forEach((cb) => cb(new Event("open")));
+    expect(reconnects).toBe(0);
+    listeners.get("open")?.forEach((cb) => cb(new Event("open")));
+    expect(reconnects).toBe(1);
+
+    // Job ready event maps snake_case -> camelCase
+    listeners.get("message")?.forEach((cb) =>
+      cb(
+        new MessageEvent("message", {
+          data: JSON.stringify({
+            type: "job",
+            client_id: "cid-1",
+            candidate_name: "Henrik Dahl",
+            job: { kind: "ready", candidate_id: "cand-1" },
+          }),
+        }),
+      ),
+    );
+    // Shared report event
+    listeners.get("message")?.forEach((cb) =>
+      cb(
+        new MessageEvent("message", {
+          data: JSON.stringify({
+            type: "report",
+            candidate_id: "cand-1",
+            status: "generating",
+          }),
+        }),
+      ),
+    );
+
+    expect(events).toEqual([
+      {
+        type: "job",
+        clientId: "cid-1",
+        candidateName: "Henrik Dahl",
+        job: { kind: "ready", candidateId: "cand-1" },
+      },
+      { type: "report", candidateId: "cand-1", status: "generating" },
+    ]);
+
+    unsubscribe();
+    expect(closed).toBe(true);
   });
 });

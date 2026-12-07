@@ -1,10 +1,7 @@
-// The frontend's data seam: every screen reads and writes through these functions.
-//
-// Auth, Positions, and Templates are wired to the live FastAPI backend via the typed `api` client.
-// CV processing and live SSE remain on the in-memory sample stubs until tasks 06–07 wire them.
+// The frontend's data seam: every screen reads and writes through these functions
+// against the live FastAPI backend via the typed `api` client and native EventSource (SSE).
 import { api } from "./api";
 import type { components } from "./api-types";
-import { samplePositions, sampleTemplates, sampleUsers, type SamplePosition } from "./sample-data";
 import type {
   CandidateRow,
   DraftField,
@@ -43,6 +40,17 @@ export class DraftExpiredError extends Error {
   }
 }
 
+/** Result of enqueueing a batch of CV PDFs (pre-AI rejected files are isolated per clientId). */
+export interface UploadBatchResult {
+  accepted: string[];
+  rejected: { clientId: string; message: string }[];
+}
+
+export interface SubscribeOptions {
+  /** Called when EventSource reconnects after a drop so the screen can re-sync Position state. */
+  onReconnect?: () => void;
+}
+
 /** Events pushed on a Position's live channel (SSE). */
 export type PositionEvent =
   | { type: "job"; clientId: string; job: JobState; candidateName?: string }
@@ -59,8 +67,6 @@ type ApiCandidateRow = components["schemas"]["CandidateRowResponse"];
 type ApiTemplateVersion = components["schemas"]["TemplateVersionResponse"];
 type ApiTemplateDraft = components["schemas"]["TemplateDraftResponse"];
 type ApiDraftField = components["schemas"]["DraftFieldResponse"];
-
-let cachedUser: User | null = null;
 
 function mapUser(u: ApiUser): User {
   return { id: u.id, email: u.email, name: u.name, role: u.role };
@@ -184,7 +190,6 @@ function extractErrorMessage(error: unknown, fallback: string): string {
 
 function assertAuthenticated(response: Response): void {
   if (response.status === 401) {
-    cachedUser = null;
     throw new SessionExpiredError();
   }
 }
@@ -203,11 +208,9 @@ function assertOk(response: Response, error: unknown, fallback: string): void {
 export async function getSession(): Promise<User | null> {
   const { data, response } = await api.GET("/api/auth/me");
   if (response.status === 401 || !response.ok || !data) {
-    cachedUser = null;
     return null;
   }
-  cachedUser = mapUser(data);
-  return cachedUser;
+  return mapUser(data);
 }
 
 /** Returns null when the email or password is incorrect. */
@@ -216,16 +219,13 @@ export async function signIn(email: string, password: string): Promise<User | nu
     body: { email, password },
   });
   if (response.status === 401) {
-    cachedUser = null;
     return null;
   }
   assertOk(response, error, "Unable to sign in.");
-  cachedUser = mapUser(data!);
-  return cachedUser;
+  return mapUser(data!);
 }
 
 export async function signOut(): Promise<void> {
-  cachedUser = null;
   await api.POST("/api/auth/logout");
 }
 
@@ -286,145 +286,193 @@ export const reportDownloadUrl = (positionId: string, candidateId: string) =>
 export const positionZipUrl = (positionId: string) => `/api/positions/${positionId}/reports.zip`;
 
 // ---------------------------------------------------------------------------------------
-// In-memory sample stubs for Tasks 05–07 (CV pipeline, SSE, Templates)
+// CV pipeline, live SSE, regeneration, CV replacement & candidate deletion (live API)
 // ---------------------------------------------------------------------------------------
 
-const store = {
-  positions: structuredClone(samplePositions),
-  templates: structuredClone(sampleTemplates),
-};
-const listeners = new Map<string, Set<(event: PositionEvent) => void>>();
-
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function emit(positionId: string, event: PositionEvent) {
-  listeners.get(positionId)?.forEach((listener) => listener(event));
-}
-
-function findSamplePosition(id: string): SamplePosition {
-  const position = store.positions.find((p) => p.id === id);
-  if (!position) throw new Error("Position not found");
-  return position;
-}
-
-function activeTemplate(): TemplateVersion {
-  return store.templates.find((t) => t.status === "active")!;
-}
-
-function currentStubUser(): User {
-  if (cachedUser) return cachedUser;
-  return sampleUsers[0]!;
-}
-
-/** "Lindqvist_Maja_CV.pdf" → "Maja Lindqvist" (stand-in for the extracted full name). */
-function nameFromFileName(fileName: string): string {
-  const words = fileName
-    .replace(/\.pdf$/i, "")
-    .split(/[_\s-]+/)
-    .filter((w) => /^[a-z]{2,}$/i.test(w) && !/^(cv|resume|scanned|final)$/i.test(w));
-  const [last = "Unknown", first = "Candidate"] = words;
-  return `${first} ${last}`;
-}
-
-/** Manager only. Deletes the candidate's CV and report. */
-export async function deleteCandidate(positionId: string, candidateId: string): Promise<void> {
-  await pause(200);
-  const position = findSamplePosition(positionId);
-  position.candidates = position.candidates.filter((c) => c.id !== candidateId);
-}
-
-/** Opens the Position's live channel. Returns a function that closes it. */
-export function subscribeToPosition(positionId: string, onEvent: (event: PositionEvent) => void): () => void {
-  if (!listeners.has(positionId)) listeners.set(positionId, new Set());
-  listeners.get(positionId)!.add(onEvent);
-  return () => listeners.get(positionId)?.delete(onEvent);
-}
-
-let running = 0;
-const waiting: (() => void)[] = [];
-async function withCapacity<T>(work: () => Promise<T>): Promise<T> {
-  if (running >= 2) await new Promise<void>((resolve) => waiting.push(resolve));
-  running++;
-  try {
-    return await work();
-  } finally {
-    running--;
-    waiting.shift()?.();
+function mapWireJobState(raw: unknown): JobState | null {
+  if (!raw || typeof raw !== "object" || !("kind" in raw)) return null;
+  const kind = (raw as { kind: unknown }).kind;
+  if (kind === "queued" || kind === "validating" || kind === "extracting" || kind === "generating") {
+    return { kind };
   }
+  if (kind === "ready") {
+    const candidateId =
+      "candidate_id" in raw
+        ? String((raw as { candidate_id: unknown }).candidate_id)
+        : "candidateId" in raw
+          ? String((raw as { candidateId: unknown }).candidateId)
+          : "";
+    return candidateId ? { kind: "ready", candidateId } : null;
+  }
+  if (kind === "flagged") {
+    const reason = (raw as { reason?: unknown }).reason;
+    if (reason === "not_cv" || reason === "not_english") {
+      return { kind: "flagged", reason };
+    }
+    return { kind: "flagged", reason: "not_cv" };
+  }
+  if (kind === "failed") {
+    const msg = (raw as { message?: unknown }).message;
+    return typeof msg === "string" && msg.trim() ? { kind: "failed", message: msg } : { kind: "failed" };
+  }
+  return null;
 }
 
-const failedOnce = new Set<string>();
-
-async function processSampleFile(positionId: string, clientId: string, file: File, skipCheck: boolean) {
-  const user = currentStubUser();
-  const send = (job: JobState, candidateName?: string) => emit(positionId, { type: "job", clientId, job, candidateName });
-  await withCapacity(async () => {
-    send({ kind: "validating" });
-    await pause(900);
-    if (!skipCheck && /cover/i.test(file.name)) return send({ kind: "flagged", reason: "not_cv" });
-    if (!skipCheck && /lebenslauf|curriculum/i.test(file.name)) return send({ kind: "flagged", reason: "not_english" });
-    send({ kind: "extracting" });
-    await pause(1800);
-    if (/scanned/i.test(file.name) && !failedOnce.has(file.name)) {
-      failedOnce.add(file.name);
-      return send({ kind: "failed", message: "Stopped while reading the CV · the scan may be unreadable" });
+function mapWirePositionEvent(raw: unknown): PositionEvent | null {
+  if (!raw || typeof raw !== "object" || !("type" in raw)) return null;
+  const type = (raw as { type: unknown }).type;
+  if (type === "job") {
+    const obj = raw as { client_id?: unknown; job?: unknown; candidate_name?: unknown };
+    const clientId = typeof obj.client_id === "string" ? obj.client_id : "";
+    const job = mapWireJobState(obj.job);
+    if (!clientId || !job) return null;
+    const candidateName =
+      typeof obj.candidate_name === "string" && obj.candidate_name.trim() ? obj.candidate_name : undefined;
+    return candidateName ? { type: "job", clientId, job, candidateName } : { type: "job", clientId, job };
+  }
+  if (type === "report") {
+    const obj = raw as { candidate_id?: unknown; status?: unknown };
+    const candidateId = typeof obj.candidate_id === "string" ? obj.candidate_id : "";
+    const status = obj.status;
+    if (
+      !candidateId ||
+      (status !== "queued" &&
+        status !== "validating" &&
+        status !== "extracting" &&
+        status !== "generating" &&
+        status !== "ready" &&
+        status !== "failed")
+    ) {
+      return null;
     }
-    send({ kind: "generating" });
-    await pause(1100);
-    const position = store.positions.find((p) => p.id === positionId);
-    if (!position) return;
-    const fullName = nameFromFileName(file.name);
-    const candidateId = `c-${crypto.randomUUID()}`;
-    position.candidates.push({
-      id: candidateId,
-      fullName,
-      headline: null,
-      status: "ready",
-      templateVersion: activeTemplate().versionNumber,
-      preparedByEmail: user.email,
-      generatedAt: new Date().toISOString(),
-      reportFileName: `${fullName.replace(/\s+/g, "_")}.docx`,
-      blankFields: [],
-    });
-    send({ kind: "ready", candidateId }, fullName);
+    return { type: "report", candidateId, status };
+  }
+  return null;
+}
+
+/** Manager only. Deletes the candidate's DB record, CV PDF, and generated .docx report. */
+export async function deleteCandidate(positionId: string, candidateId: string): Promise<void> {
+  const { response, error } = await api.DELETE(
+    "/api/positions/{position_id}/candidates/{candidate_id}",
+    {
+      params: { path: { position_id: positionId, candidate_id: candidateId } },
+    },
+  );
+  assertOk(response, error, "Unable to delete candidate.");
+}
+
+/** Opens the Position's live SSE channel. Calls onReconnect after drops to re-sync Position state. */
+export function subscribeToPosition(
+  positionId: string,
+  onEvent: (event: PositionEvent) => void,
+  options?: SubscribeOptions,
+): () => void {
+  if (typeof EventSource === "undefined") {
+    return () => {};
+  }
+  const source = new EventSource(`/api/positions/${encodeURIComponent(positionId)}/events`);
+  let openedOnce = false;
+
+  source.addEventListener("open", () => {
+    if (openedOnce) {
+      options?.onReconnect?.();
+    } else {
+      openedOnce = true;
+    }
   });
+
+  source.addEventListener("message", (event) => {
+    try {
+      const parsed: unknown = JSON.parse((event as MessageEvent<string>).data);
+      const mapped = mapWirePositionEvent(parsed);
+      if (mapped) onEvent(mapped);
+    } catch {
+      // Ignore malformed frames cleanly.
+    }
+  });
+
+  return () => {
+    source.close();
+  };
 }
 
 export async function uploadCvs(
   positionId: string,
   files: { clientId: string; file: File; skipCheck: boolean }[],
-): Promise<void> {
-  for (const { clientId, file, skipCheck } of files) {
-    void processSampleFile(positionId, clientId, file, skipCheck);
+): Promise<UploadBatchResult> {
+  const accepted: string[] = [];
+  const rejected: { clientId: string; message: string }[] = [];
+
+  for (const skipValidation of [false, true]) {
+    const group = files.filter((item) => item.skipCheck === skipValidation);
+    if (group.length === 0) continue;
+
+    const form = new FormData();
+    for (const item of group) {
+      form.append("files", item.file);
+      form.append("client_ids", item.clientId);
+    }
+    form.append("skip_validation", String(skipValidation));
+
+    const { data, response, error } = await api.POST(
+      "/api/positions/{position_id}/candidates/upload",
+      {
+        params: { path: { position_id: positionId } },
+        body: form as unknown as {
+          files: string[];
+          client_ids: string[];
+          skip_validation: boolean;
+        },
+        bodySerializer: () => form,
+      },
+    );
+    assertOk(response, error, "Unable to upload CV files.");
+
+    if (data) {
+      accepted.push(...data.accepted);
+      for (const item of data.rejected) {
+        rejected.push({ clientId: item.client_id, message: item.message });
+      }
+    }
   }
+
+  return { accepted, rejected };
 }
 
 export async function replaceCv(positionId: string, candidateId: string, file: File): Promise<void> {
-  void file;
-  await regenerateReports(positionId, [candidateId]);
+  const form = new FormData();
+  form.append("file", file);
+  const { response, error } = await api.POST(
+    "/api/positions/{position_id}/candidates/{candidate_id}/cv",
+    {
+      params: { path: { position_id: positionId, candidate_id: candidateId } },
+      body: form as unknown as { file: string },
+      bodySerializer: () => form,
+    },
+  );
+  assertOk(response, error, "Unable to replace candidate CV.");
 }
 
 export async function regenerateReports(positionId: string, candidateIds: string[]): Promise<void> {
-  const user = currentStubUser();
-  const position = findSamplePosition(positionId);
-  const targets = position.candidates.filter((c) => candidateIds.includes(c.id));
-  const setStatus = (candidate: (typeof targets)[number], status: ReportStatus) => {
-    candidate.status = status;
-    emit(positionId, { type: "report", candidateId: candidate.id, status });
-  };
-  targets.forEach((c) => setStatus(c, "queued"));
-  for (const candidate of targets) {
-    void withCapacity(async () => {
-      for (const [status, ms] of [["validating", 700], ["extracting", 1600], ["generating", 900]] as const) {
-        setStatus(candidate, status);
-        await pause(ms);
-      }
-      candidate.templateVersion = activeTemplate().versionNumber;
-      candidate.preparedByEmail = user.email;
-      candidate.generatedAt = new Date().toISOString();
-      setStatus(candidate, "ready");
-    });
+  if (candidateIds.length === 0) return;
+
+  if (candidateIds.length === 1) {
+    const candidateId = candidateIds[0]!;
+    const { response, error } = await api.POST(
+      "/api/positions/{position_id}/candidates/{candidate_id}/regenerate",
+      {
+        params: { path: { position_id: positionId, candidate_id: candidateId } },
+      },
+    );
+    assertOk(response, error, "Unable to regenerate report.");
+    return;
   }
+
+  const { response, error } = await api.POST("/api/positions/{position_id}/regenerate", {
+    params: { path: { position_id: positionId } },
+    body: { candidate_ids: candidateIds },
+  });
+  assertOk(response, error, "Unable to regenerate reports.");
 }
 
 // ---------------------------------------------------------------------------------------

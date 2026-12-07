@@ -109,6 +109,142 @@ export interface paths {
         patch: operations["update_position_api_positions__position_id__patch"];
         trace?: never;
     };
+    "/api/positions/{position_id}/candidates/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload Candidate Cvs */
+        post: operations["upload_candidate_cvs_api_positions__position_id__candidates_upload_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/positions/{position_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Position Events */
+        get: operations["stream_position_events_api_positions__position_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/positions/{position_id}/candidates/{candidate_id}/regenerate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Regenerate Candidate Report */
+        post: operations["regenerate_candidate_report_api_positions__position_id__candidates__candidate_id__regenerate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/positions/{position_id}/regenerate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bulk Regenerate Reports */
+        post: operations["bulk_regenerate_reports_api_positions__position_id__regenerate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/positions/{position_id}/candidates/{candidate_id}/cv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replace Candidate Cv */
+        post: operations["replace_candidate_cv_api_positions__position_id__candidates__candidate_id__cv_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/positions/{position_id}/candidates/{candidate_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Candidate */
+        delete: operations["delete_candidate_api_positions__position_id__candidates__candidate_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/positions/{position_id}/candidates/{candidate_id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Candidate Report */
+        get: operations["download_candidate_report_api_positions__position_id__candidates__candidate_id__report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/positions/{position_id}/reports.zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Position Reports Zip */
+        get: operations["download_position_reports_zip_api_positions__position_id__reports_zip_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/templates": {
         parameters: {
             query?: never;
@@ -210,6 +346,26 @@ export interface components {
              */
             rule: "leave_blank" | "remove_line";
         };
+        /** Body_replace_candidate_cv_api_positions__position_id__candidates__candidate_id__cv_post */
+        Body_replace_candidate_cv_api_positions__position_id__candidates__candidate_id__cv_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+        };
+        /** Body_upload_candidate_cvs_api_positions__position_id__candidates_upload_post */
+        Body_upload_candidate_cvs_api_positions__position_id__candidates_upload_post: {
+            /** Files */
+            files: string[];
+            /** Client Ids */
+            client_ids: string[];
+            /**
+             * Skip Validation
+             * @default false
+             */
+            skip_validation: boolean;
+        };
         /** Body_upload_template_api_templates_upload_post */
         Body_upload_template_api_templates_upload_post: {
             /**
@@ -217,6 +373,11 @@ export interface components {
              * Format: binary
              */
             file: string;
+        };
+        /** BulkRegenerateRequest */
+        BulkRegenerateRequest: {
+            /** Candidate Ids */
+            candidate_ids?: string[] | null;
         };
         /** CandidateRowResponse */
         CandidateRowResponse: {
@@ -399,6 +560,24 @@ export interface components {
             /** Ready Count */
             ready_count: number;
         };
+        /** RegenerateResponse */
+        RegenerateResponse: {
+            /** Queued Ids */
+            queued_ids: string[];
+            /** Skipped Ids */
+            skipped_ids: string[];
+        };
+        /** RejectedUploadItem */
+        RejectedUploadItem: {
+            /** Client Id */
+            client_id: string;
+            /** File Name */
+            file_name: string;
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
         /** TemplateDraftResponse */
         TemplateDraftResponse: {
             /** Draft Id */
@@ -454,6 +633,15 @@ export interface components {
             job_title?: string | null;
             /** Hiring Company */
             hiring_company?: string | null;
+        };
+        /** UploadBatchResponse */
+        UploadBatchResponse: {
+            /** Batch Id */
+            batch_id: string;
+            /** Accepted */
+            accepted: string[];
+            /** Rejected */
+            rejected: components["schemas"]["RejectedUploadItem"][];
         };
         /** UserResponse */
         UserResponse: {
@@ -729,6 +917,268 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PositionSummaryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_candidate_cvs_api_positions__position_id__candidates_upload_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                position_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_candidate_cvs_api_positions__position_id__candidates_upload_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadBatchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_position_events_api_positions__position_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                position_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    regenerate_candidate_report_api_positions__position_id__candidates__candidate_id__regenerate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                position_id: string;
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegenerateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bulk_regenerate_reports_api_positions__position_id__regenerate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                position_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["BulkRegenerateRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegenerateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replace_candidate_cv_api_positions__position_id__candidates__candidate_id__cv_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                position_id: string;
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_replace_candidate_cv_api_positions__position_id__candidates__candidate_id__cv_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegenerateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_candidate_api_positions__position_id__candidates__candidate_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                position_id: string;
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_candidate_report_api_positions__position_id__candidates__candidate_id__report_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                position_id: string;
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_position_reports_zip_api_positions__position_id__reports_zip_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                position_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

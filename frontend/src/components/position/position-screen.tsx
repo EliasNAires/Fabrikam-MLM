@@ -46,22 +46,27 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [sheetError, setSheetError] = useState<string | null>(null);
 
-  // One live channel per Position. Progress moves only when an event arrives.
+  // One live channel per Position. Progress moves only when an event arrives;
+  // reconnect triggers a GET /api/positions/{id} re-sync so no Ready candidate is missed.
   useEffect(() => {
-    return subscribeToPosition(positionId, (event) => {
-      if (event.type === "job") {
-        dispatch({ type: "job_event", id: event.clientId, job: event.job, candidateName: event.candidateName });
-        if (event.job.kind === "ready") reload();
-        return;
-      }
-      setPosition((current) =>
-        current && {
-          ...current,
-          candidates: current.candidates.map((c) => (c.id === event.candidateId ? { ...c, status: event.status } : c)),
-        },
-      );
-      if (event.status === "ready" || event.status === "failed") reload();
-    });
+    return subscribeToPosition(
+      positionId,
+      (event) => {
+        if (event.type === "job") {
+          dispatch({ type: "job_event", id: event.clientId, job: event.job, candidateName: event.candidateName });
+          if (event.job.kind === "ready") reload();
+          return;
+        }
+        setPosition((current) =>
+          current && {
+            ...current,
+            candidates: current.candidates.map((c) => (c.id === event.candidateId ? { ...c, status: event.status } : c)),
+          },
+        );
+        if (event.status === "ready" || event.status === "failed") reload();
+      },
+      { onReconnect: reload },
+    );
   }, [positionId, reload, setPosition]);
 
   useLeaveGuard(
@@ -101,7 +106,10 @@ export function PositionScreen({ positionId }: { positionId: string }) {
 
   const send = async (items: { clientId: string; file: File; skipCheck: boolean }[]) => {
     try {
-      await uploadCvs(position.id, items);
+      const result = await uploadCvs(position.id, items);
+      result.rejected.forEach(({ clientId, message }) =>
+        dispatch({ type: "job_event", id: clientId, job: { kind: "failed", message } }),
+      );
     } catch (error) {
       const message = reportError(error);
       items.forEach(({ clientId }) => dispatch({ type: "job_event", id: clientId, job: { kind: "failed", message } }));
@@ -111,6 +119,10 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   const upload = (chosen: File[]) => {
     const files = chosen.filter((f) => f.name.toLowerCase().endsWith(".pdf"));
     const skipped = chosen.filter((f) => !files.includes(f)).map((f) => f.name);
+    if (files.length > 25) {
+      setActionError("You can upload at most 25 PDF files per batch.");
+      return;
+    }
     setActionError(skipped.length > 0 ? `Only PDF CVs can be uploaded. Skipped: ${skipped.join(", ")}` : null);
     if (files.length === 0) return;
     const added = files.map((file) => ({ id: crypto.randomUUID(), file }));
@@ -130,6 +142,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     try {
       await regenerateReports(position.id, ids);
     } catch (error) {
+      setRegenIds((current) => current.filter((id) => !ids.includes(id)));
       onError(reportError(error));
     }
   };
@@ -216,6 +229,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
           try {
             await replaceCv(position.id, c.id, file);
           } catch (error) {
+            setRegenIds((current) => current.filter((id) => id !== c.id));
             setSheetError(reportError(error));
           }
         }}

@@ -1,0 +1,410 @@
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from openai import RateLimitError
+
+from app.adapters.ai import AzureOpenAIClient, MockAIClient, StructuredAIResult
+from app.config import Settings
+from app.services.cv_extraction import (
+    CLASSIFY_MAX_OUTPUT_TOKENS,
+    CLASSIFY_REASONING_MAX_OUTPUT_TOKENS,
+    EXTRACT_MAX_OUTPUT_TOKENS,
+    build_extraction_schema,
+    classify_cv,
+    classify_max_output_tokens,
+    extract_cv_fields,
+)
+from app.services.pdf_ingestion import PdfPayload
+from app.services.token_bucket import SlidingWindowTokenBucket
+
+
+def _sample_template_schema(*, with_bold_instruction: bool = False) -> dict[str, Any]:
+    instructions = (
+        [
+            {
+                "id": "inst_1",
+                "text": "Bold the most important degree in Education.",
+                "anchors": ["p15"],
+            }
+        ]
+        if with_bold_instruction
+        else []
+    )
+    return {
+        "date_format": "D MMMM YYYY",
+        "cover_metadata": [
+            {
+                "kind": "candidate_name",
+                "label": "Candidate Name",
+                "anchor": "p0",
+                "fill_pattern": "whole_line",
+                "placeholder": None,
+            }
+        ],
+        "fields": [
+            {
+                "key": "email",
+                "label": "Email",
+                "kind": "single",
+                "kind_label": "Contact detail",
+                "section": "Personal Details",
+                "targets": [
+                    {
+                        "anchor": "t0_r0_c1",
+                        "label_anchor": "t0_r0_c0",
+                        "fill_pattern": "table_cell",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": "contact",
+                "missing_policy": "leave_blank",
+            },
+            {
+                "key": "mobile",
+                "label": "Mobile",
+                "kind": "single",
+                "kind_label": "Contact detail",
+                "section": "Personal Details",
+                "targets": [
+                    {
+                        "anchor": "t0_r1_c1",
+                        "label_anchor": "t0_r1_c0",
+                        "fill_pattern": "table_cell",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": "contact",
+                "missing_policy": "leave_blank",
+            },
+            {
+                "key": "languages",
+                "label": "Languages",
+                "kind": "list",
+                "kind_label": "List",
+                "section": "Personal Details",
+                "targets": [
+                    {
+                        "anchor": "p5",
+                        "label_anchor": None,
+                        "fill_pattern": "whole_line",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "missing_policy": "remove_line",
+            },
+            {
+                "key": "education",
+                "label": "Education",
+                "kind": "section_list",
+                "kind_label": "Section · list",
+                "section": "Education",
+                "targets": [
+                    {
+                        "anchor": "p8",
+                        "label_anchor": None,
+                        "fill_pattern": "whole_line",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": ["p9"],
+                "lock": None,
+                "missing_policy": "leave_blank",
+            },
+            {
+                "key": "professional_career",
+                "label": "Professional Career",
+                "kind": "section_nested",
+                "kind_label": "Section · nested list",
+                "section": "Professional Career",
+                "targets": [
+                    {
+                        "anchor": "p11",
+                        "label_anchor": None,
+                        "fill_pattern": "whole_line",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": ["p12"],
+                "lock": None,
+                "missing_policy": "leave_blank",
+            },
+            {
+                "key": "comments",
+                "label": "Comments",
+                "kind": "single",
+                "kind_label": "Filled in by hand",
+                "section": "Comments",
+                "targets": [
+                    {
+                        "anchor": "p20",
+                        "label_anchor": None,
+                        "fill_pattern": "whole_line",
+                        "placeholder": "[Write your comments on the candidate here.]",
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": "manual",
+                "missing_policy": "keep_placeholder",
+            },
+        ],
+        "instructions": instructions,
+    }
+
+
+def test_dynamic_extraction_schema_skips_manual_slots_and_includes_core_headline_fields() -> None:
+    schema = build_extraction_schema(_sample_template_schema())
+
+    assert schema["title"] == "CandidateExtractionResult"
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == {"full_name", "current_role", "current_company", "fields"}
+
+    field_props = schema["properties"]["fields"]["properties"]
+    assert "comments" not in field_props  # lock == "manual" must be skipped
+    assert field_props["email"]["type"] == ["string", "null"]
+    assert field_props["languages"]["type"] == "array"
+    assert field_props["education"]["items"]["properties"]["is_primary"]["type"] == "boolean"
+    assert field_props["professional_career"]["items"]["properties"]["roles"]["type"] == "array"
+
+
+def test_classify_max_output_tokens_bumps_for_reasoning_models() -> None:
+    assert classify_max_output_tokens("gpt-5.1-2025-11-13") == CLASSIFY_MAX_OUTPUT_TOKENS
+    assert classify_max_output_tokens("o3-mini") == CLASSIFY_REASONING_MAX_OUTPUT_TOKENS
+    assert classify_max_output_tokens("o1-preview") == CLASSIFY_REASONING_MAX_OUTPUT_TOKENS
+
+
+@pytest.mark.asyncio
+async def test_classify_slices_text_to_2000_chars_and_vision_to_page_one_only() -> None:
+    captured: list[dict[str, Any]] = []
+
+    class RecordingAI:
+        async def generate_structured_with_usage(
+            self,
+            *,
+            instructions: str,
+            input_text: str,
+            schema: dict[str, Any],
+            input_images: tuple[bytes, ...] = (),
+            max_output_tokens: int | None = None,
+        ) -> StructuredAIResult:
+            captured.append(
+                {
+                    "instructions": instructions,
+                    "input_text": input_text,
+                    "schema": schema,
+                    "input_images": input_images,
+                    "max_output_tokens": max_output_tokens,
+                }
+            )
+            return StructuredAIResult(
+                data={"is_cv": True, "is_english": True, "reason": "Valid English CV"},
+                total_tokens=120,
+            )
+
+    ai = RecordingAI()
+    bucket = SlidingWindowTokenBucket(tpm_limit=10_000)
+
+    long_text = "A" * 3_500
+    text_payload = PdfPayload(
+        file_name="long_cv.pdf",
+        mode="text",
+        text=long_text,
+        page_images=(),
+        page_count=3,
+        truncated=False,
+    )
+    result_text = await classify_cv(text_payload, ai_client=ai, token_bucket=bucket)
+    assert result_text.is_cv is True
+    assert result_text.is_english is True
+    assert "main prose" in captured[0]["instructions"].lower()
+    assert len(captured[0]["input_text"]) < 2_200
+    assert captured[0]["max_output_tokens"] == CLASSIFY_MAX_OUTPUT_TOKENS
+
+    vision_payload = PdfPayload(
+        file_name="scanned_cv.pdf",
+        mode="vision",
+        text="",
+        page_images=(b"png-page-1", b"png-page-2", b"png-page-3"),
+        page_count=3,
+        truncated=False,
+    )
+    await classify_cv(vision_payload, ai_client=ai, token_bucket=bucket)
+    assert captured[1]["input_images"] == (b"png-page-1",)
+
+
+@pytest.mark.asyncio
+async def test_extract_injects_kerning_and_template_instructions_and_caps_tokens() -> None:
+    captured: dict[str, Any] = {}
+
+    class RecordingAI:
+        async def generate_structured_with_usage(
+            self,
+            *,
+            instructions: str,
+            input_text: str,
+            schema: dict[str, Any],
+            input_images: tuple[bytes, ...] = (),
+            max_output_tokens: int | None = None,
+        ) -> StructuredAIResult:
+            captured["instructions"] = instructions
+            captured["max_output_tokens"] = max_output_tokens
+            return StructuredAIResult(
+                data={
+                    "full_name": "Alex Mercer",
+                    "current_role": "VP Finance",
+                    "current_company": "Nordic Grid",
+                    "fields": {
+                        "email": "alex@example.test",
+                        "mobile": None,
+                        "languages": ["English"],
+                        "education": [
+                            {
+                                "period": "2010",
+                                "title": "MBA",
+                                "details": "Business School",
+                                "is_primary": True,
+                            }
+                        ],
+                        "professional_career": [],
+                    },
+                },
+                total_tokens=900,
+            )
+
+    payload = PdfPayload(
+        file_name="alex_cv.pdf",
+        mode="text",
+        text="A l e x  M e r c e r\nVP Finance at Nordic Grid",
+        page_images=(),
+        page_count=1,
+        truncated=False,
+    )
+    bucket = SlidingWindowTokenBucket(tpm_limit=10_000)
+    extracted = await extract_cv_fields(
+        payload,
+        template_schema=_sample_template_schema(with_bold_instruction=True),
+        ai_client=RecordingAI(),
+        token_bucket=bucket,
+    )
+
+    assert extracted["full_name"] == "Alex Mercer"
+    assert captured["max_output_tokens"] == EXTRACT_MAX_OUTPUT_TOKENS
+    assert "kerning" in captured["instructions"].lower()
+    assert "Bold the most important degree" in captured["instructions"]
+    assert bucket.used_tokens() == 900
+
+
+@pytest.mark.asyncio
+async def test_mock_ai_deterministic_edge_case_triggers() -> None:
+    mock_ai = MockAIClient()
+    bucket = SlidingWindowTokenBucket(tpm_limit=10_000)
+    schema = _sample_template_schema()
+
+    cover_res = await classify_cv(
+        PdfPayload("cover_letter_2026.pdf", "text", "Dear Hiring Team...", (), 1, False),
+        ai_client=mock_ai,
+        token_bucket=bucket,
+    )
+    assert cover_res.is_cv is False
+
+    german_res = await classify_cv(
+        PdfPayload("lebenslauf_german.pdf", "text", "Berufserfahrung...", (), 1, False),
+        ai_client=mock_ai,
+        token_bucket=bucket,
+    )
+    assert german_res.is_cv is True
+    assert german_res.is_english is False
+
+    missing_contact = await extract_cv_fields(
+        PdfPayload(
+            "missing_contact_candidate.pdf",
+            "text",
+            "Jordan Blake\nVP Operations at Meridian Corp\nEmail: jordan@example.test",
+            (),
+            1,
+            False,
+        ),
+        template_schema=schema,
+        ai_client=mock_ai,
+        token_bucket=bucket,
+    )
+    assert missing_contact["fields"]["mobile"] is None
+    assert missing_contact["fields"]["email"] is not None
+
+    rate_limited = await extract_cv_fields(
+        PdfPayload(
+            "rate_limit_cv.pdf",
+            "text",
+            "Morgan Ellis\nCFO at Atlas Logistics",
+            (),
+            1,
+            False,
+        ),
+        template_schema=schema,
+        ai_client=mock_ai,
+        token_bucket=bucket,
+    )
+    assert rate_limited["full_name"]
+    assert mock_ai.simulated_rate_limits >= 1
+
+
+@pytest.mark.asyncio
+async def test_azure_openai_client_handles_vision_max_tokens_and_retry_after_ms() -> None:
+    settings = Settings(
+        mock_ai=False,
+        ai_profile="azure",
+        azure_openai_endpoint="https://example.openai.azure.com",
+        azure_openai_api_key="test-key",
+        azure_openai_deployment="EliasAires-EKQ7",
+    )
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    client = AzureOpenAIClient(settings, max_attempts=3, sleep=fake_sleep)
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake_create(**kwargs: Any) -> Any:
+        calls.append(kwargs)
+        if len(calls) == 1:
+            req = httpx.Request("POST", "https://example.openai.azure.com/openai/v1/responses")
+            resp = httpx.Response(429, headers={"retry-after-ms": "250"}, request=req)
+            raise RateLimitError("rate limited", response=resp, body=None)
+        return SimpleNamespace(
+            output_text='{"is_cv": true, "is_english": true, "reason": "ok"}',
+            usage=SimpleNamespace(total_tokens=432),
+        )
+
+    client._client.responses.create = fake_create  # type: ignore[method-assign]
+
+    result = await client.generate_structured_with_usage(
+        instructions="Classify",
+        input_text="Page 1",
+        input_images=(b"\x89PNG\r\n\x1a\nfake",),
+        max_output_tokens=150,
+        schema={
+            "title": "CvClassificationResult",
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["is_cv", "is_english", "reason"],
+            "properties": {
+                "is_cv": {"type": "boolean"},
+                "is_english": {"type": "boolean"},
+                "reason": {"type": "string"},
+            },
+        },
+    )
+
+    assert sleeps == [pytest.approx(0.25)]
+    assert result.data["is_cv"] is True
+    assert result.total_tokens == 432
+    assert calls[0]["store"] is False
+    assert calls[0]["max_output_tokens"] == 150
+    assert calls[0]["input"][0]["content"][1]["type"] == "input_image"

@@ -64,6 +64,17 @@ async def upload_blob(
             )
 
 
+async def download_blob(settings: Settings, blob_path: str) -> bytes:
+    client = create_blob_service_client(settings)
+    async with client:
+        container_client = client.get_container_client(settings.azure_storage_container)
+        try:
+            downloader = await container_client.download_blob(blob_path)
+            return await downloader.readall()
+        except ResourceNotFoundError as exc:
+            raise FileNotFoundError(blob_path) from exc
+
+
 async def delete_blob(settings: Settings, blob_path: str) -> None:
     client = create_blob_service_client(settings)
     async with client:

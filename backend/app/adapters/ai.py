@@ -1,7 +1,9 @@
 import asyncio
+import base64
 import json
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI, RateLimitError
@@ -35,6 +37,12 @@ _SEMANTIC_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({"email", "e-mail", "email address"}),
     frozenset({"location", "city", "residence", "address"}),
 )
+
+
+@dataclass(frozen=True)
+class StructuredAIResult:
+    data: dict[str, Any]
+    total_tokens: int | None = None
 
 
 class AIClient(Protocol):
@@ -339,8 +347,260 @@ def _mock_match_fields(input_text: str) -> dict[str, Any]:
     return {"matches": matches}
 
 
+def _extract_mock_name(input_text: str) -> str:
+    """Derive a plausible full name from synthetic CV text or filename header."""
+    lines = [line.strip() for line in input_text.splitlines() if line.strip()]
+    file_name = ""
+    body_lines: list[str] = []
+    for line in lines:
+        if line.startswith("Document filename:"):
+            file_name = line.partition(":")[2].strip()
+        else:
+            body_lines.append(line)
+
+    for line in body_lines[:5]:
+        # Collapse single-letter PDF kerning like "H e n r i k   D a h l"
+        if re.fullmatch(r"(?:[A-Za-z]\s+){3,}[A-Za-z]", line):
+            collapsed = re.sub(r"\s{2,}", " | ", line)
+            collapsed = re.sub(r"\s+", "", collapsed).replace("|", " ")
+            return collapsed.strip()
+        if (
+            len(line) <= 50
+            and ":" not in line
+            and "@" not in line
+            and not any(ch.isdigit() for ch in line)
+            and 2 <= len(line.split()) <= 4
+        ):
+            return line
+
+    if file_name:
+        stem = re.sub(r"\.pdf$", "", file_name, flags=re.IGNORECASE)
+        tokens = [
+            tok.capitalize()
+            for tok in re.split(r"[_\-\s]+", stem)
+            if tok
+            and tok.isalpha()
+            and tok.lower()
+            not in {
+                "cv",
+                "resume",
+                "scanned",
+                "final",
+                "missing",
+                "contact",
+                "rate",
+                "limit",
+                "candidate",
+                "synthetic",
+                "cover",
+                "letter",
+                "non",
+                "english",
+                "german",
+            }
+        ]
+        if len(tokens) >= 2:
+            return " ".join(tokens[:2])
+        if tokens:
+            return f"{tokens[0]} Candidate"
+
+    return "Synthetic Candidate"
+
+
+def _mock_classify_cv(input_text: str) -> dict[str, Any]:
+    lower = input_text.lower()
+    if "cover_letter" in lower or "cover letter" in lower or "dear hiring" in lower:
+        return {
+            "is_cv": False,
+            "is_english": True,
+            "reason": "Document appears to be a cover letter, not a CV.",
+        }
+    if any(tok in lower for tok in ("non_english", "non-english", "german", "lebenslauf")):
+        return {
+            "is_cv": True,
+            "is_english": False,
+            "reason": "Main prose is not written in English.",
+        }
+    return {"is_cv": True, "is_english": True, "reason": "Valid English CV."}
+
+
+def _mock_extract_cv(
+    input_text: str,
+    instructions: str,
+    schema: dict[str, Any],
+) -> dict[str, Any]:
+    lower = input_text.lower()
+    full_name = _extract_mock_name(input_text)
+    slug = re.sub(r"[^a-z0-9]+", ".", full_name.lower()).strip(".") or "candidate"
+
+    email_match = re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", input_text)
+    email = email_match.group(0) if email_match else f"{slug}@example.test"
+
+    missing_contact = "missing_contact" in lower
+    phone_match = re.search(r"\+?\d[\d\s\-()]{7,}\d", input_text)
+    mobile = (
+        None
+        if missing_contact
+        else (phone_match.group(0).strip() if phone_match else "+46 70 555 0100")
+    )
+
+    current_role: str | None = "Chief Operating Officer"
+    current_company: str | None = "Northwind Industrial"
+    for line in input_text.splitlines():
+        role_match = re.search(
+            r"\b((?:Chief|VP|SVP|Director|Head|Managing|Principal|Senior)[^,\n]{1,40})\s+at\s+([A-Z][^\n,]{1,40})",
+            line,
+        )
+        if role_match:
+            current_role = role_match.group(1).strip()
+            current_company = role_match.group(2).strip()
+            break
+
+    allow_bold = "is_primary" in instructions and "bold" in instructions.lower()
+    field_props: dict[str, Any] = (
+        schema.get("properties", {}).get("fields", {}).get("properties", {})
+    )
+    extracted_fields: dict[str, Any] = {}
+
+    for key, spec in field_props.items():
+        key_lower = key.lower()
+        spec_type = spec.get("type")
+        if spec_type == "array":
+            item_spec = spec.get("items", {})
+            item_type = item_spec.get("type")
+            if item_type == "string":
+                if "language" in key_lower:
+                    extracted_fields[key] = ["English (Fluent)", "Swedish (Native)"]
+                else:
+                    extracted_fields[key] = ["Executive leadership", "P&L management"]
+            elif "roles" in item_spec.get("properties", {}):
+                extracted_fields[key] = [
+                    {
+                        "company": current_company or "Northwind Industrial",
+                        "company_period": "2020 – Present",
+                        "company_description": "European industrial group.",
+                        "roles": [
+                            {
+                                "period": "2022 – Present",
+                                "title": current_role or "Chief Operating Officer",
+                                "highlights": [
+                                    "Led multi-site European operations across 6 countries.",
+                                    "Delivered 18% EBITDA improvement over three years.",
+                                ],
+                            },
+                            {
+                                "period": "2020 – 2022",
+                                "title": "VP Operations",
+                                "highlights": [
+                                    "Integrated two regional manufacturing plants.",
+                                ],
+                            },
+                        ],
+                    }
+                ]
+            else:
+                optional_section = any(tok in key_lower for tok in ("board", "course", "other"))
+                if optional_section and "omit_optional" in lower:
+                    extracted_fields[key] = []
+                else:
+                    extracted_fields[key] = [
+                        {
+                            "period": "2008 – 2010",
+                            "title": "MSc Industrial Engineering",
+                            "details": "Technical University",
+                            "is_primary": allow_bold,
+                        },
+                        {
+                            "period": "2004 – 2008",
+                            "title": "BSc Mechanical Engineering",
+                            "details": "Nordic Institute",
+                            "is_primary": False,
+                        },
+                    ]
+        else:
+            if "name" in key_lower:
+                extracted_fields[key] = full_name
+            elif "email" in key_lower or "e_mail" in key_lower:
+                extracted_fields[key] = email
+            elif any(tok in key_lower for tok in ("mobile", "phone", "telephone", "cell")):
+                extracted_fields[key] = mobile
+            elif "address" in key_lower or "location" in key_lower or "city" in key_lower:
+                extracted_fields[key] = None if missing_contact else "Stockholm, Sweden"
+            elif "position" in key_lower or "role" in key_lower:
+                extracted_fields[key] = current_role
+            elif "company" in key_lower:
+                extracted_fields[key] = current_company
+            elif any(tok in key_lower for tok in ("marital", "family", "hobbies", "interests")):
+                extracted_fields[key] = None
+            elif "birth" in key_lower or "age" in key_lower:
+                extracted_fields[key] = None if "omit_optional" in lower else "1981"
+            elif "nationality" in key_lower:
+                extracted_fields[key] = "Swedish"
+            else:
+                extracted_fields[key] = f"Extracted {key.replace('_', ' ')}"
+
+    return {
+        "full_name": full_name,
+        "current_role": current_role,
+        "current_company": current_company,
+        "fields": extracted_fields,
+    }
+
+
 class MockAIClient:
     """Local mock AI adapter to avoid burning the 10,000 TPM Azure OpenAI quota."""
+
+    def __init__(
+        self,
+        *,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        rate_limit_delay: float = 0.0,
+    ) -> None:
+        self._sleep = sleep
+        self._rate_limit_delay = rate_limit_delay
+        self._rate_limited_keys: set[str] = set()
+        self.simulated_rate_limits = 0
+
+    @property
+    def model_name(self) -> str:
+        return "mock-gpt-5.1"
+
+    async def generate_structured_with_usage(
+        self,
+        *,
+        instructions: str,
+        input_text: str,
+        schema: dict[str, Any],
+        input_images: tuple[bytes, ...] = (),
+        max_output_tokens: int | None = None,
+    ) -> StructuredAIResult:
+        del input_images, max_output_tokens
+        title = str(schema.get("title") or "")
+
+        if "rate_limit" in input_text.lower() and title in (
+            "CvClassificationResult",
+            "CandidateExtractionResult",
+        ):
+            rate_key = f"{title}:{input_text[:120]}"
+            if rate_key not in self._rate_limited_keys:
+                self._rate_limited_keys.add(rate_key)
+                self.simulated_rate_limits += 1
+                if self._rate_limit_delay > 0:
+                    await self._sleep(self._rate_limit_delay)
+
+        if title == "TemplateParseResult":
+            data = _mock_parse_outline(input_text)
+        elif title == "TemplateFieldMatches":
+            data = _mock_match_fields(input_text)
+        elif title == "CvClassificationResult":
+            data = _mock_classify_cv(input_text)
+        elif title == "CandidateExtractionResult":
+            data = _mock_extract_cv(input_text, instructions, schema)
+        else:
+            data = {"mock": True}
+
+        est_tokens = max(50, (len(input_text) + len(json.dumps(data))) // 4)
+        return StructuredAIResult(data=data, total_tokens=est_tokens)
 
     async def generate_structured(
         self,
@@ -348,19 +608,31 @@ class MockAIClient:
         instructions: str,
         input_text: str,
         schema: dict[str, Any],
+        input_images: tuple[bytes, ...] = (),
+        max_output_tokens: int | None = None,
     ) -> dict[str, Any]:
-        title = schema.get("title")
-        if title == "TemplateParseResult":
-            return _mock_parse_outline(input_text)
-        if title == "TemplateFieldMatches":
-            return _mock_match_fields(input_text)
-        return {"mock": True}
+        result = await self.generate_structured_with_usage(
+            instructions=instructions,
+            input_text=input_text,
+            schema=schema,
+            input_images=input_images,
+            max_output_tokens=max_output_tokens,
+        )
+        return result.data
 
 
 def _retry_delay_seconds(exc: Exception, attempt: int) -> float:
     response = getattr(exc, "response", None)
     headers = getattr(response, "headers", None)
     if headers is not None:
+        raw_retry_ms = headers.get("retry-after-ms")
+        if raw_retry_ms is not None:
+            try:
+                parsed_ms = float(raw_retry_ms)
+                if parsed_ms >= 0:
+                    return parsed_ms / 1000.0
+            except ValueError:
+                pass
         raw_retry = headers.get("retry-after")
         if raw_retry is not None:
             try:
@@ -393,31 +665,62 @@ class AzureOpenAIClient:
             max_retries=0,
         )
 
-    async def generate_structured(
+    @property
+    def model_name(self) -> str:
+        return self._deployment
+
+    async def generate_structured_with_usage(
         self,
         *,
         instructions: str,
         input_text: str,
         schema: dict[str, Any],
-    ) -> dict[str, Any]:
+        input_images: tuple[bytes, ...] = (),
+        max_output_tokens: int | None = None,
+    ) -> StructuredAIResult:
         schema_name = str(schema.get("title") or "StructuredOutput")
+        if input_images:
+            content: list[dict[str, Any]] = []
+            if input_text:
+                content.append({"type": "input_text", "text": input_text})
+            for img_bytes in input_images:
+                encoded = base64.b64encode(img_bytes).decode("ascii")
+                content.append(
+                    {
+                        "type": "input_image",
+                        "image_url": f"data:image/png;base64,{encoded}",
+                    }
+                )
+            input_payload: Any = [{"role": "user", "content": content}]
+        else:
+            input_payload = input_text
+
+        request_kwargs: dict[str, Any] = {
+            "model": self._deployment,
+            "instructions": instructions,
+            "input": input_payload,
+            "store": False,
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": schema_name,
+                    "schema": schema,
+                    "strict": True,
+                }
+            },
+        }
+        if max_output_tokens is not None:
+            request_kwargs["max_output_tokens"] = max_output_tokens
+
         for attempt in range(self._max_attempts):
             try:
-                response = await self._client.responses.create(
-                    model=self._deployment,
-                    instructions=instructions,
-                    input=input_text,
-                    store=False,
-                    text={
-                        "format": {
-                            "type": "json_schema",
-                            "name": schema_name,
-                            "schema": schema,
-                            "strict": True,
-                        }
-                    },
+                response = await self._client.responses.create(**request_kwargs)
+                usage = getattr(response, "usage", None)
+                total_tokens = getattr(usage, "total_tokens", None) if usage is not None else None
+                return StructuredAIResult(
+                    data=json.loads(response.output_text),
+                    total_tokens=int(total_tokens) if isinstance(total_tokens, int) else None,
                 )
-                return json.loads(response.output_text)
             except RateLimitError as exc:
                 if attempt + 1 >= self._max_attempts:
                     raise
@@ -432,6 +735,24 @@ class AzureOpenAIClient:
                 await self._sleep(_retry_delay_seconds(exc, attempt))
 
         raise RuntimeError("Azure OpenAI structured request exhausted retries.")
+
+    async def generate_structured(
+        self,
+        *,
+        instructions: str,
+        input_text: str,
+        schema: dict[str, Any],
+        input_images: tuple[bytes, ...] = (),
+        max_output_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        result = await self.generate_structured_with_usage(
+            instructions=instructions,
+            input_text=input_text,
+            schema=schema,
+            input_images=input_images,
+            max_output_tokens=max_output_tokens,
+        )
+        return result.data
 
 
 def create_ai_client(settings: Settings) -> AIClient:
