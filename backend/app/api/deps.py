@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
@@ -6,7 +7,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.db import get_db_session
 from app.config import Settings, get_settings
 from app.models import User
-from app.services.auth import SESSION_COOKIE_NAME, verify_session_token
+from app.services.auth import (
+    SESSION_COOKIE_NAME,
+    SESSION_MAX_AGE_SECONDS,
+    verify_session_token,
+)
+
+
+def get_session_max_age_seconds() -> int:
+    return SESSION_MAX_AGE_SECONDS
 
 
 async def get_current_user(
@@ -35,6 +44,30 @@ async def get_current_user(
             detail="Session expired or invalid.",
         )
     return user
+
+
+def get_session_validator(
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    max_age_seconds: Annotated[int, Depends(get_session_max_age_seconds)],
+) -> Callable[[], bool]:
+    """Return a stateless session validator for long-lived streams (SSE)."""
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+
+    def _is_valid() -> bool:
+        if not token:
+            return False
+        return (
+            verify_session_token(
+                token,
+                secret=settings.session_secret,
+                max_age_seconds=max_age_seconds,
+            )
+            == user.id
+        )
+
+    return _is_valid
 
 
 async def require_manager(

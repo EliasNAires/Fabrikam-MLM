@@ -79,6 +79,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   // initial open and reconnects re-sync Position state, and unreplayed pending uploads
   // after a reconnect become retryable so the page never hangs with a stuck leave guard.
   useEffect(() => {
+    if (loadError) return;
     return subscribeToPosition(
       positionId,
       (event) => {
@@ -124,7 +125,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
         onError: reportError,
       },
     );
-  }, [positionId, reload, reportError, setPosition]);
+  }, [loadError, positionId, reload, reportError, setPosition]);
 
   useLeaveGuard(
     hasUnsavedWork(batch),

@@ -6,17 +6,19 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
+import pymupdf
 import pytest
 
 import app.main as main_module
 from app.api.candidates import (
     BlobOps,
     get_blob_ops_dependency,
+    get_cv_pipeline_dependency,
     get_event_hub_dependency,
     get_sse_heartbeat_seconds,
     get_sse_max_frames,
-    get_sse_session_max_age_seconds,
 )
+from app.api.deps import get_session_max_age_seconds
 from app.api.positions import delete_blob_prefix_dependency
 from app.models import Candidate, Position, Report, Template, User
 from app.services.cv_pipeline import BUSY_REPORT_STATUSES, recover_stuck_reports
@@ -186,8 +188,22 @@ async def test_event_hub_replays_latest_job_state_scoped_with_ttl_and_capacity()
     async with hub.subscribe(pos_b, user_a) as other_pos_queue:
         assert other_pos_queue.empty()
 
-    # Past TTL, replay entries expire cleanly
+    # Past TTL, terminal replay entries expire while in-progress entries remain buffered longer
+    hub.publish_job_event(
+        position_id=pos_a,
+        uploader_user_id=user_a,
+        client_id="cid-queued",
+        job={"kind": "queued"},
+    )
     now = 131.0
+    async with hub.subscribe(pos_a, user_a) as active_queue:
+        surviving = [active_queue.get_nowait() for _ in range(active_queue.qsize())]
+    assert [(ev["client_id"], ev["job"]["kind"]) for ev in surviving] == [
+        ("cid-queued", "queued")
+    ]
+
+    # Once past in_progress_ttl_seconds as well, queued entries expire too
+    now = 1_100.0
     async with hub.subscribe(pos_a, user_a) as expired_queue:
         assert expired_queue.empty()
 
@@ -295,7 +311,7 @@ async def test_sse_stream_closes_cleanly_when_session_expires_during_heartbeats(
     main_module.app.dependency_overrides[get_event_hub_dependency] = lambda: hub
     main_module.app.dependency_overrides[get_sse_heartbeat_seconds] = lambda: 0.01
     main_module.app.dependency_overrides[get_sse_max_frames] = lambda: 5
-    main_module.app.dependency_overrides[get_sse_session_max_age_seconds] = lambda: -1
+    main_module.app.dependency_overrides[get_session_max_age_seconds] = lambda: -1
 
     login = await api_client.post(
         "/api/auth/login",
@@ -436,3 +452,83 @@ async def test_manager_delete_candidate_retries_transient_blob_failure_and_survi
     log_text = "\n".join(rec.getMessage() for rec in caplog.records)
     assert "candidate_blob_prefix_cleanup_failed" in log_text
     assert "Private Candidate Name" not in log_text
+
+
+async def test_upload_buffers_queued_state_immediately_and_overwrites_stale_retry_replay(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    seeded_users: dict[str, User],
+) -> None:
+    consultant = seeded_users[CONSULTANT_EMAIL]
+    position = Position(
+        created_by=consultant.id,
+        job_title="Director of Engineering",
+        hiring_company="Fabrikam",
+    )
+    template = Template(
+        uploaded_by=consultant.id,
+        version_number=1,
+        status="active",
+        file_name="template_v1.docx",
+        docx_file_path="templates/v1/template.docx",
+        schema={"fields": [], "cover_metadata": [], "instructions": []},
+    )
+    db_session.add_all([position, template])
+    await db_session.commit()
+
+    hub = PositionEventHub()
+    # Seed a stale flagged outcome for cid-retry from an earlier attempt
+    hub.publish_job_event(
+        position_id=position.id,
+        uploader_user_id=consultant.id,
+        client_id="cid-retry",
+        job={"kind": "flagged", "reason": "not_cv"},
+    )
+
+    enqueued: list[Any] = []
+
+    class _StubPipeline:
+        def enqueue(self, job: Any) -> None:
+            enqueued.append(job)
+
+    main_module.app.dependency_overrides[get_event_hub_dependency] = lambda: hub
+    main_module.app.dependency_overrides[get_cv_pipeline_dependency] = _StubPipeline
+    main_module.app.dependency_overrides[get_sse_heartbeat_seconds] = lambda: 0.01
+    main_module.app.dependency_overrides[get_sse_max_frames] = lambda: 2
+
+    login = await api_client.post(
+        "/api/auth/login",
+        json={"email": CONSULTANT_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+    )
+    assert login.status_code == 200
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Henrik Dahl CV")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    resp = await api_client.post(
+        f"/api/positions/{position.id}/candidates/upload",
+        data={"client_ids": ["cid-retry", "cid-new"], "skip_validation": "true"},
+        files=[
+            ("files", ("retry.pdf", pdf_bytes, "application/pdf")),
+            ("files", ("new.pdf", pdf_bytes, "application/pdf")),
+        ],
+    )
+    assert resp.status_code == 202
+    assert len(enqueued) == 2
+
+    # Even before any worker dequeues the jobs, SSE reconnect replays queued for both IDs
+    frames: list[dict[str, Any]] = []
+    async with api_client.stream("GET", f"/api/positions/{position.id}/events") as response:
+        assert response.status_code == 200
+        async for line in response.aiter_lines():
+            if line.startswith("data: "):
+                frames.append(json.loads(line[len("data: ") :]))
+
+    assert frames == [
+        {"type": "job", "client_id": "cid-retry", "job": {"kind": "queued"}},
+        {"type": "job", "client_id": "cid-new", "job": {"kind": "queued"}},
+        {"type": "sync"},
+    ]

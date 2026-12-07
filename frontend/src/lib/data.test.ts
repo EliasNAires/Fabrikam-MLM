@@ -522,23 +522,43 @@ describe("frontend data seam (CV pipeline, regeneration, deletion & SSE)", () =>
     await expect(deleteCandidate("pos-1", "c-1")).rejects.toThrow("Manager role required.");
   });
 
-  it("subscribeToPosition maps SSE frames and invokes onReconnect after a reconnect", () => {
-    const listeners = new Map<string, ((ev: Event) => void)[]>();
-    let closed = false;
-    let openedUrl = "";
+  function installFakeEventSource() {
+    const instances: {
+      url: string;
+      readyState: number;
+      closed: boolean;
+      emit: (type: string, event: Event) => void;
+    }[] = [];
 
     class FakeEventSource {
-      constructor(url: string) {
-        openedUrl = url;
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSED = 2;
+      readyState = FakeEventSource.OPEN;
+      closed = false;
+      private readonly listeners = new Map<string, ((ev: Event) => void)[]>();
+
+      constructor(public readonly url: string) {
+        instances.push(this);
       }
       addEventListener(type: string, cb: (ev: Event) => void) {
-        listeners.set(type, [...(listeners.get(type) ?? []), cb]);
+        this.listeners.set(type, [...(this.listeners.get(type) ?? []), cb]);
+      }
+      emit(type: string, ev: Event) {
+        this.listeners.get(type)?.forEach((cb) => cb(ev));
       }
       close() {
-        closed = true;
+        this.closed = true;
+        this.readyState = FakeEventSource.CLOSED;
       }
     }
+
     vi.stubGlobal("EventSource", FakeEventSource);
+    return { instances, FakeEventSource };
+  }
+
+  it("subscribeToPosition maps SSE frames and invokes onReconnect after a reconnect", () => {
+    const { instances } = installFakeEventSource();
 
     const events: PositionEvent[] = [];
     let reconnects = 0;
@@ -548,38 +568,38 @@ describe("frontend data seam (CV pipeline, regeneration, deletion & SSE)", () =>
       },
     });
 
-    expect(openedUrl).toBe("/api/positions/pos-1/events");
+    expect(instances).toHaveLength(1);
+    const source = instances[0]!;
+    expect(source.url).toBe("/api/positions/pos-1/events");
 
     // First open does not trigger reconnect; second open (after drop) does
-    listeners.get("open")?.forEach((cb) => cb(new Event("open")));
+    source.emit("open", new Event("open"));
     expect(reconnects).toBe(0);
-    listeners.get("open")?.forEach((cb) => cb(new Event("open")));
+    source.emit("open", new Event("open"));
     expect(reconnects).toBe(1);
 
     // Job ready event maps snake_case -> camelCase
-    listeners.get("message")?.forEach((cb) =>
-      cb(
-        new MessageEvent("message", {
-          data: JSON.stringify({
-            type: "job",
-            client_id: "cid-1",
-            candidate_name: "Henrik Dahl",
-            job: { kind: "ready", candidate_id: "cand-1" },
-          }),
+    source.emit(
+      "message",
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "job",
+          client_id: "cid-1",
+          candidate_name: "Henrik Dahl",
+          job: { kind: "ready", candidate_id: "cand-1" },
         }),
-      ),
+      }),
     );
     // Shared report event
-    listeners.get("message")?.forEach((cb) =>
-      cb(
-        new MessageEvent("message", {
-          data: JSON.stringify({
-            type: "report",
-            candidate_id: "cand-1",
-            status: "generating",
-          }),
+    source.emit(
+      "message",
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          type: "report",
+          candidate_id: "cand-1",
+          status: "generating",
         }),
-      ),
+      }),
     );
 
     expect(events).toEqual([
@@ -593,42 +613,13 @@ describe("frontend data seam (CV pipeline, regeneration, deletion & SSE)", () =>
     ]);
 
     unsubscribe();
-    expect(closed).toBe(true);
+    expect(source.closed).toBe(true);
   });
 
   it("subscribeToPosition maps sync events, calls onOpen on initial & reconnect opens, surfaces SessionExpiredError on 401 close, and reconnects with backoff on transient close", async () => {
     vi.useFakeTimers();
     try {
-      const instances: {
-        url: string;
-        readyState: number;
-        closed: boolean;
-        emit: (type: string, event: Event) => void;
-      }[] = [];
-
-      class FakeEventSource {
-        static readonly CONNECTING = 0;
-        static readonly OPEN = 1;
-        static readonly CLOSED = 2;
-        readyState = 1;
-        closed = false;
-        private readonly listeners = new Map<string, ((ev: Event) => void)[]>();
-
-        constructor(public readonly url: string) {
-          instances.push(this);
-        }
-        addEventListener(type: string, cb: (ev: Event) => void) {
-          this.listeners.set(type, [...(this.listeners.get(type) ?? []), cb]);
-        }
-        emit(type: string, ev: Event) {
-          this.listeners.get(type)?.forEach((cb) => cb(ev));
-        }
-        close() {
-          this.closed = true;
-          this.readyState = FakeEventSource.CLOSED;
-        }
-      }
-      vi.stubGlobal("EventSource", FakeEventSource);
+      const { instances, FakeEventSource } = installFakeEventSource();
 
       const fetchMock = vi
         .fn<typeof fetch>()

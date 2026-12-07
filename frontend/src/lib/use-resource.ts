@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
 interface Resource<T> {
   data: T | undefined;
@@ -21,6 +21,10 @@ export function useResource<T>(
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const onLoadRef = useRef(onLoad);
+  useEffect(() => {
+    onLoadRef.current = onLoad;
+  }, [onLoad]);
 
   useEffect(() => {
     let current = true;
@@ -29,14 +33,14 @@ export function useResource<T>(
         if (!current) return;
         setData(result);
         setError(null);
-        onLoad?.(result);
+        onLoadRef.current?.(result);
       },
       (failure) => current && setError(describeError(failure)),
     );
     return () => {
       current = false;
     };
-  }, [fetcher, describeError, onLoad, attempt]);
+  }, [fetcher, describeError, attempt]);
 
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
   return { data, error, reload, setData };

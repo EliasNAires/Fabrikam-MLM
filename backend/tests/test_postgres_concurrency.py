@@ -38,6 +38,17 @@ from app.services.seed import DEFAULT_SEED_PASSWORD
 MANAGER_EMAIL = "daniel.okafor@fabrikam.example"
 
 
+def _claim_report_stmt(candidate_id: uuid.UUID) -> Any:
+    return (
+        update(Report)
+        .where(
+            Report.candidate_id == candidate_id,
+            Report.status.notin_(BUSY_REPORT_STATUSES),
+        )
+        .values(status="queued")
+    )
+
+
 def _make_pdf(text_content: str) -> bytes:
     doc = pymupdf.open()
     page = doc.new_page()
@@ -245,14 +256,7 @@ async def test_postgres_read_committed_atomic_claim_blocks_concurrent_regen_and_
 
     async def _holder_claims() -> int:
         async with pg_session_factory() as db:
-            res = await db.execute(
-                update(Report)
-                .where(
-                    Report.candidate_id == candidate.id,
-                    Report.status.notin_(BUSY_REPORT_STATUSES),
-                )
-                .values(status="queued")
-            )
+            res = await db.execute(_claim_report_stmt(candidate.id))
             locked.set()
             await release.wait()
             await db.commit()
@@ -261,16 +265,7 @@ async def test_postgres_read_committed_atomic_claim_blocks_concurrent_regen_and_
     async def _contender_claims() -> int:
         await locked.wait()
         async with pg_session_factory() as db:
-            claim_task = asyncio.create_task(
-                db.execute(
-                    update(Report)
-                    .where(
-                        Report.candidate_id == candidate.id,
-                        Report.status.notin_(BUSY_REPORT_STATUSES),
-                    )
-                    .values(status="queued")
-                )
-            )
+            claim_task = asyncio.create_task(db.execute(_claim_report_stmt(candidate.id)))
             # Let the contender hit the Postgres row lock held by _holder_claims.
             await asyncio.sleep(0.05)
             release.set()
@@ -369,16 +364,7 @@ async def test_postgres_read_committed_concurrent_regen_vs_candidate_deletion(
     async def _regen_after_delete() -> int:
         await delete_locked.wait()
         async with pg_session_factory() as db:
-            claim_task = asyncio.create_task(
-                db.execute(
-                    update(Report)
-                    .where(
-                        Report.candidate_id == candidate_a.id,
-                        Report.status.notin_(BUSY_REPORT_STATUSES),
-                    )
-                    .values(status="queued")
-                )
-            )
+            claim_task = asyncio.create_task(db.execute(_claim_report_stmt(candidate_a.id)))
             await asyncio.sleep(0.05)
             release_delete.set()
             res = await claim_task
@@ -428,14 +414,7 @@ async def test_postgres_read_committed_concurrent_regen_vs_candidate_deletion(
 
     async def _regen_holder() -> int:
         async with pg_session_factory() as db:
-            res = await db.execute(
-                update(Report)
-                .where(
-                    Report.candidate_id == cand_b_id,
-                    Report.status.notin_(BUSY_REPORT_STATUSES),
-                )
-                .values(status="queued")
-            )
+            res = await db.execute(_claim_report_stmt(cand_b_id))
             regen_locked.set()
             await release_regen.wait()
             await db.commit()

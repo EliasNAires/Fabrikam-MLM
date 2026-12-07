@@ -1,19 +1,10 @@
 import asyncio
 import logging
 import uuid
+from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    File,
-    Form,
-    HTTPException,
-    Request,
-    Response,
-    UploadFile,
-    status,
-)
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select, update
@@ -29,14 +20,9 @@ from app.adapters.blob import (
     upload_blob,
 )
 from app.adapters.db import get_db_session, get_session_factory
-from app.api.deps import get_current_user, require_manager
+from app.api.deps import get_current_user, get_session_validator, require_manager
 from app.config import Settings, get_settings
 from app.models import Candidate, Position, Report, Template, User
-from app.services.auth import (
-    SESSION_COOKIE_NAME,
-    SESSION_MAX_AGE_SECONDS,
-    verify_session_token,
-)
 from app.services.cv_pipeline import (
     BUSY_REPORT_STATUSES,
     DOCX_CONTENT_TYPE,
@@ -104,10 +90,6 @@ def get_sse_heartbeat_seconds() -> float:
 
 def get_sse_max_frames() -> int | None:
     return None
-
-
-def get_sse_session_max_age_seconds() -> int:
-    return SESSION_MAX_AGE_SECONDS
 
 
 def get_or_create_pipeline() -> CvPipeline:
@@ -272,6 +254,12 @@ async def upload_candidate_cvs(
             pdf_bytes=pdf_bytes,
             skip_validation=skip_validation,
         )
+        event_hub.publish_job_event(
+            position_id=position_id,
+            uploader_user_id=user.id,
+            client_id=client_id,
+            job={"kind": "queued"},
+        )
         pipeline.enqueue(job)
         accepted.append(client_id)
 
@@ -285,30 +273,14 @@ async def upload_candidate_cvs(
 @router.get("/events")
 async def stream_position_events(
     position_id: uuid.UUID,
-    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
-    settings: Annotated[Settings, Depends(get_settings)],
     event_hub: Annotated[PositionEventHub, Depends(get_event_hub_dependency)],
     heartbeat_seconds: Annotated[float, Depends(get_sse_heartbeat_seconds)],
     max_frames: Annotated[int | None, Depends(get_sse_max_frames)],
-    session_max_age_seconds: Annotated[int, Depends(get_sse_session_max_age_seconds)],
+    is_session_valid: Annotated[Callable[[], bool], Depends(get_session_validator)],
 ) -> StreamingResponse:
     await _require_position(db, position_id)
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-
-    def _is_session_valid() -> bool:
-        if not token:
-            return False
-        return (
-            verify_session_token(
-                token,
-                secret=settings.session_secret,
-                max_age_seconds=session_max_age_seconds,
-            )
-            == user.id
-        )
-
     return StreamingResponse(
         stream_position_sse(
             hub=event_hub,
@@ -316,7 +288,7 @@ async def stream_position_events(
             user_id=user.id,
             heartbeat_seconds=heartbeat_seconds,
             max_frames=max_frames,
-            is_session_valid=_is_session_valid,
+            is_session_valid=is_session_valid,
         ),
         media_type="text/event-stream",
         headers={

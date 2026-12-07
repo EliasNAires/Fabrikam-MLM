@@ -10,13 +10,21 @@ from typing import Any
 
 DEFAULT_SSE_HEARTBEAT_SECONDS = 15.0
 DEFAULT_REPLAY_TTL_SECONDS = 120.0
+DEFAULT_IN_PROGRESS_REPLAY_TTL_SECONDS = 900.0
 DEFAULT_MAX_REPLAY_PER_USER = 200
+_TERMINAL_JOB_KINDS = frozenset({"ready", "flagged", "failed"})
 
 
 @dataclass(eq=False)
 class _Subscriber:
     user_id: uuid.UUID
     queue: asyncio.Queue[dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class _ReplayEntry:
+    expires_at: float
+    payload: dict[str, Any]
 
 
 class PositionEventHub:
@@ -26,14 +34,14 @@ class PositionEventHub:
         self,
         *,
         replay_ttl_seconds: float = DEFAULT_REPLAY_TTL_SECONDS,
+        in_progress_ttl_seconds: float = DEFAULT_IN_PROGRESS_REPLAY_TTL_SECONDS,
         max_replay_per_user: int = DEFAULT_MAX_REPLAY_PER_USER,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._subscribers: dict[uuid.UUID, set[_Subscriber]] = {}
-        self._replay: dict[
-            tuple[uuid.UUID, uuid.UUID], OrderedDict[str, tuple[float, dict[str, Any]]]
-        ] = {}
+        self._replay: dict[tuple[uuid.UUID, uuid.UUID], OrderedDict[str, _ReplayEntry]] = {}
         self._replay_ttl_seconds = replay_ttl_seconds
+        self._in_progress_ttl_seconds = in_progress_ttl_seconds
         self._max_replay_per_user = max_replay_per_user
         self._clock = clock
 
@@ -41,11 +49,11 @@ class PositionEventHub:
         self,
         key: tuple[uuid.UUID, uuid.UUID],
         now: float,
-    ) -> OrderedDict[str, tuple[float, dict[str, Any]]] | None:
+    ) -> OrderedDict[str, _ReplayEntry] | None:
         bucket = self._replay.get(key)
         if not bucket:
             return None
-        expired_ids = [cid for cid, (expires_at, _payload) in bucket.items() if expires_at <= now]
+        expired_ids = [cid for cid, entry in bucket.items() if entry.expires_at <= now]
         for cid in expired_ids:
             bucket.pop(cid, None)
         if not bucket:
@@ -62,8 +70,8 @@ class PositionEventHub:
         sub = _Subscriber(user_id=user_id, queue=asyncio.Queue())
         replay_bucket = self._prune_replay((position_id, user_id), self._clock())
         if replay_bucket:
-            for _expires_at, payload in replay_bucket.values():
-                sub.queue.put_nowait(payload)
+            for entry in replay_bucket.values():
+                sub.queue.put_nowait(entry.payload)
         bucket = self._subscribers.setdefault(position_id, set())
         bucket.add(sub)
         try:
@@ -91,12 +99,17 @@ class PositionEventHub:
             payload["candidate_name"] = candidate_name
 
         now = self._clock()
+        ttl = (
+            self._replay_ttl_seconds
+            if job.get("kind") in _TERMINAL_JOB_KINDS
+            else self._in_progress_ttl_seconds
+        )
         key = (position_id, uploader_user_id)
         replay_bucket = self._prune_replay(key, now)
         if replay_bucket is None:
             replay_bucket = OrderedDict()
             self._replay[key] = replay_bucket
-        replay_bucket[client_id] = (now + self._replay_ttl_seconds, payload)
+        replay_bucket[client_id] = _ReplayEntry(expires_at=now + ttl, payload=payload)
         replay_bucket.move_to_end(client_id)
         while len(replay_bucket) > self._max_replay_per_user:
             replay_bucket.popitem(last=False)
@@ -143,12 +156,12 @@ async def stream_position_sse(
         emitted += 1
         while max_frames is None or emitted < max_frames:
             try:
-                event = await asyncio.wait_for(queue.get(), timeout=heartbeat_seconds)
-                if is_session_valid is not None and not is_session_valid():
-                    break
-                yield f"data: {json.dumps(event)}\n\n"
+                event: dict[str, Any] | None = await asyncio.wait_for(
+                    queue.get(), timeout=heartbeat_seconds
+                )
             except TimeoutError:
-                if is_session_valid is not None and not is_session_valid():
-                    break
-                yield ": ping\n\n"
+                event = None
+            if is_session_valid is not None and not is_session_valid():
+                break
+            yield f"data: {json.dumps(event)}\n\n" if event is not None else ": ping\n\n"
             emitted += 1
