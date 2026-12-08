@@ -394,7 +394,6 @@ async def test_confirm_cleans_up_blob_when_db_commit_fails(
         files={"file": ("v1.docx", docx_bytes, DOCX_MIME)},
     )
     draft = up.json()
-    email_field = next(f for f in draft["fields"] if f["label"] == "Email")
 
     # Simulate DB commit failure after blob upload
     monkeypatch.setattr(db_session, "commit", AsyncMock(side_effect=RuntimeError("DB down")))
@@ -404,7 +403,8 @@ async def test_confirm_cleans_up_blob_when_db_commit_fails(
             f"/api/templates/drafts/{draft['draft_id']}/confirm",
             json={
                 "fields": [
-                    {"key": email_field["key"], "matched_key": None, "rule": "leave_blank"}
+                    {"key": f["key"], "matched_key": None, "rule": f["rule"]}
+                    for f in draft["fields"]
                 ],
                 "instruction_ids": [],
             },
@@ -470,8 +470,12 @@ async def test_repeated_cv_field_produces_single_review_row_and_persists_all_tar
     saved_template = await db_session.get(Template, created_id)
     assert saved_template is not None
     saved_fields = saved_template.schema["fields"]
-    assert [f["label"] for f in saved_fields] == ["Email", "Location"]
-    assert saved_fields[0]["targets"] == [
+    active_saved = [f for f in saved_fields if not f.get("dismissed")]
+    dismissed_saved = [f for f in saved_fields if f.get("dismissed")]
+    assert [f["label"] for f in active_saved] == ["Email", "Location"]
+    assert [f["label"] for f in dismissed_saved] == ["Candidate Name"]
+    assert confirm.json()["field_count"] == 2
+    assert active_saved[0]["targets"] == [
         {
             "anchor": "p1",
             "label_anchor": None,
@@ -485,7 +489,7 @@ async def test_repeated_cv_field_produces_single_review_row_and_persists_all_tar
             "placeholder": None,
         },
     ]
-    assert len(saved_fields[1]["targets"]) == 1
+    assert len(active_saved[1]["targets"]) == 1
 
 
 async def test_confirm_template_keeps_committed_blob_if_post_commit_refresh_fails(
@@ -530,4 +534,181 @@ async def test_confirm_template_keeps_committed_blob_if_post_commit_refresh_fail
     # DB committed cleanly, so the uploaded template blob must NOT have been deleted
     assert len(uploaded) == 1
     assert deleted == []
+
+
+async def test_template_file_download_edit_revisions_and_conflict_handling(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    seeded_users: dict[str, User],
+    fake_blobs: tuple[dict[str, bytes], list[str]],
+    draft_store: DraftStore,
+) -> None:
+    from app.api.templates import download_blob_dependency
+
+    uploaded, _deleted = fake_blobs
+
+    async def _download(path: str) -> bytes:
+        if path not in uploaded:
+            raise FileNotFoundError(path)
+        return uploaded[path]
+
+    app.dependency_overrides[download_blob_dependency] = lambda: _download
+
+    # 1. Manager uploads & confirms v1 with one dismissed field, one dismissed instruction,
+    #    and a custom date_format override.
+    await _login(api_client, MANAGER_EMAIL)
+    v1_docx = _make_template_docx(
+        fields=[("Email", ""), ("Location", ""), ("Hobbies", "")],
+        include_comments=True,
+        instruction="List from oldest to most recent.",
+    )
+    up1 = await api_client.post(
+        "/api/templates/upload",
+        files={"file": ("Fabrikam candidate report.docx", v1_docx, DOCX_MIME)},
+    )
+    assert up1.status_code == 200
+    d1 = up1.json()
+    assert d1["instructions"][0]["type"] == "ordering"
+    assert d1["date_format"] == "D MMMM YYYY"
+
+    confirm1_fields = [
+        {"key": f["key"], "matched_key": None, "rule": f["rule"]}
+        for f in d1["fields"]
+        if f["label"] != "Hobbies"
+    ]
+    c1 = await api_client.post(
+        f"/api/templates/drafts/{d1['draft_id']}/confirm",
+        json={
+            "fields": confirm1_fields,
+            "instruction_ids": [],
+            "date_format": "DD/MM/YYYY",
+        },
+    )
+    assert c1.status_code == 201
+    v1 = c1.json()
+    assert v1["version_number"] == 1
+    assert v1["field_count"] == 3  # Email, Location, Comments (Hobbies is dismissed)
+    assert v1["created_by_email"] == MANAGER_EMAIL
+    assert v1["derived_from_version"] is None
+
+    # 2. Consultant is blocked (403) from /file, /schema, and /revisions
+    await _login(api_client, CONSULTANT_EMAIL)
+    assert (await api_client.get(f"/api/templates/{v1['id']}/file")).status_code == 403
+    assert (await api_client.get(f"/api/templates/{v1['id']}/schema")).status_code == 403
+    assert (
+        await api_client.post(
+            f"/api/templates/{v1['id']}/revisions",
+            json={"fields": [], "instructions": []},
+        )
+    ).status_code == 403
+
+    # 3. Manager downloads v1 .docx with versioned filename
+    await _login(api_client, MANAGER_EMAIL)
+    dl = await api_client.get(f"/api/templates/{v1['id']}/file")
+    assert dl.status_code == 200
+    assert dl.content == v1_docx
+    assert "Fabrikam candidate report (v1).docx" in dl.headers["content-disposition"]
+
+    # 4. Manager opens Edit rules on Active v1 -> sees dismissed Hobbies & dismissed instruction
+    edit_res = await api_client.get(f"/api/templates/{v1['id']}/schema")
+    assert edit_res.status_code == 200
+    edit_data = edit_res.json()
+    assert edit_data["version_number"] == 1
+    assert edit_data["next_version_number"] == 2
+    assert edit_data["date_format_detected"] == "D MMMM YYYY"
+    assert edit_data["date_format"] == "DD/MM/YYYY"
+    fields_by_label = {f["label"]: f for f in edit_data["fields"]}
+    assert fields_by_label["Hobbies"]["dismissed"] is True
+    assert fields_by_label["Location"]["dismissed"] is False
+    assert edit_data["instructions"][0]["dismissed"] is True
+
+    # 5. Save revision as v2 (zero AI calls, zero extra blob uploads):
+    #    restore Hobbies + instruction, flip Location to remove_line, reset date_format
+    blobs_before = len(uploaded)
+    rev_fields = [
+        {
+            "key": f["key"],
+            "rule": "remove_line" if f["label"] == "Location" else f["rule"],
+            "dismissed": False,
+        }
+        for f in edit_data["fields"]
+    ]
+    rev_res = await api_client.post(
+        f"/api/templates/{v1['id']}/revisions",
+        json={
+            "fields": rev_fields,
+            "instructions": [{"id": edit_data["instructions"][0]["id"], "dismissed": False}],
+            "date_format": "D MMMM YYYY",
+        },
+    )
+    assert rev_res.status_code == 201
+    v2 = rev_res.json()
+    assert v2["version_number"] == 2
+    assert v2["status"] == "active"
+    assert v2["derived_from_version"] == 1
+    assert v2["field_count"] == 4  # Hobbies restored
+    assert len(uploaded) == blobs_before  # Reused v1 blob path!
+
+    # Both v1 and v2 share the same docx_file_path and v1 download still works
+    saved_v1 = await db_session.get(Template, uuid.UUID(v1["id"]))
+    saved_v2 = await db_session.get(Template, uuid.UUID(v2["id"]))
+    assert saved_v1 is not None and saved_v2 is not None
+    assert saved_v1.status == "archived"
+    assert saved_v2.docx_file_path == saved_v1.docx_file_path
+    assert (await api_client.get(f"/api/templates/{v1['id']}/file")).status_code == 200
+
+    # 6. Archived version cannot be edited -> 409 Conflict with active_version_number=2
+    archived_schema = await api_client.get(f"/api/templates/{v1['id']}/schema")
+    assert archived_schema.status_code == 409
+    assert archived_schema.json()["detail"]["active_version_number"] == 2
+
+    stale_rev = await api_client.post(
+        f"/api/templates/{v1['id']}/revisions",
+        json={"fields": rev_fields, "instructions": []},
+    )
+    assert stale_rev.status_code == 409
+    assert stale_rev.json()["detail"]["active_version_number"] == 2
+
+    # 7. Concurrent active-version change during draft review -> 409 on confirm, rebase recovers
+    up_draft = await api_client.post(
+        "/api/templates/upload",
+        files={"file": ("v3_upload.docx", v1_docx, DOCX_MIME)},
+    )
+    assert up_draft.status_code == 200
+    d3 = up_draft.json()
+    assert d3["active_version_number"] == 2
+
+    # Meanwhile, someone reactivates v1
+    assert (await api_client.post(f"/api/templates/{v1['id']}/reactivate")).status_code == 200
+
+    stale_confirm = await api_client.post(
+        f"/api/templates/drafts/{d3['draft_id']}/confirm",
+        json={
+            "fields": [
+                {"key": f["key"], "matched_key": f["matched_key"], "rule": f["rule"]}
+                for f in d3["fields"]
+            ],
+            "instruction_ids": [],
+        },
+    )
+    assert stale_confirm.status_code == 409
+    assert stale_confirm.json()["detail"]["active_version_number"] == 1
+
+    # Rebase draft against v1 and confirm cleanly
+    rebased = await api_client.post(f"/api/templates/drafts/{d3['draft_id']}/rebase")
+    assert rebased.status_code == 200
+    d3_rebased = rebased.json()
+    assert d3_rebased["active_version_number"] == 1
+    c3 = await api_client.post(
+        f"/api/templates/drafts/{d3_rebased['draft_id']}/confirm",
+        json={
+            "fields": [
+                {"key": f["key"], "matched_key": f["matched_key"], "rule": f["rule"]}
+                for f in d3_rebased["fields"]
+            ],
+            "instruction_ids": [],
+        },
+    )
+    assert c3.status_code == 201
+    assert c3.json()["version_number"] == 3
 

@@ -33,6 +33,7 @@ class StoredDraft:
     uploaded_by: uuid.UUID
     parsed: "ParsedTemplateDraft"
     expires_at: float
+    base_active_id: uuid.UUID | None = None
 
 
 class DraftStore:
@@ -73,6 +74,7 @@ class DraftStore:
         active_version_number: int,
         uploaded_by: uuid.UUID,
         parsed: "ParsedTemplateDraft",
+        base_active_id: uuid.UUID | None = None,
     ) -> str:
         self._prune_expired()
         draft_id = str(uuid.uuid4())
@@ -85,6 +87,7 @@ class DraftStore:
             uploaded_by=uploaded_by,
             parsed=parsed,
             expires_at=self._clock() + self._ttl_seconds,
+            base_active_id=base_active_id,
         )
         return draft_id
 

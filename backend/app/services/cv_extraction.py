@@ -69,7 +69,7 @@ def classify_max_output_tokens(model_name: str | None) -> int:
 def template_has_bold_instruction(template_schema: dict[str, Any]) -> bool:
     """True only when the active template explicitly instructs bolding/highlighting an entry."""
     for inst in template_schema.get("instructions") or []:
-        if not isinstance(inst, dict):
+        if not isinstance(inst, dict) or inst.get("dismissed"):
             continue
         text = str(inst.get("text") or "").lower()
         if "bold" in text:
@@ -128,7 +128,7 @@ def build_extraction_schema(template_schema: dict[str, Any]) -> dict[str, Any]:
     for field in template_schema.get("fields") or []:
         if not isinstance(field, dict):
             continue
-        if field.get("lock") == "manual":
+        if field.get("dismissed") or field.get("lock") == "manual":
             continue
         key = str(field.get("key") or "").strip()
         if not key or key in field_properties:
@@ -168,7 +168,7 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
     """Build CV extraction instructions grounded strictly in the CV and active template rules."""
     field_lines: list[str] = []
     for field in template_schema.get("fields") or []:
-        if not isinstance(field, dict) or field.get("lock") == "manual":
+        if not isinstance(field, dict) or field.get("dismissed") or field.get("lock") == "manual":
             continue
         key = str(field.get("key") or "").strip()
         label = str(field.get("label") or key).strip()
@@ -182,7 +182,9 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
     instructions_list = [
         str(inst.get("text")).strip()
         for inst in (template_schema.get("instructions") or [])
-        if isinstance(inst, dict) and str(inst.get("text") or "").strip()
+        if isinstance(inst, dict)
+        and not inst.get("dismissed")
+        and str(inst.get("text") or "").strip()
     ]
     has_bold = template_has_bold_instruction(template_schema)
 

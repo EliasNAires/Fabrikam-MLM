@@ -426,17 +426,25 @@ async def test_finalize_omits_dismissed_items_and_enforces_guardrails() -> None:
     )
 
     assert finalized["date_format"] == "D MMMM YYYY"
-    assert finalized["instructions"] == []
-    assert [f["key"] for f in finalized["fields"]] == [
+    assert finalized["date_format_detected"] == "D MMMM YYYY"
+    active_instructions = [i for i in finalized["instructions"] if not i.get("dismissed")]
+    assert active_instructions == []
+    assert len(finalized["instructions"]) == 1
+    assert finalized["instructions"][0]["dismissed"] is True
+
+    active_fields = [f for f in finalized["fields"] if not f.get("dismissed")]
+    dismissed_fields = [f for f in finalized["fields"] if f.get("dismissed")]
+    assert [f["key"] for f in active_fields] == [
         "contact_email",
         "marital_status",
         manual_f.key,
     ]
-    assert finalized["fields"][1]["label"] == "Family status"  # new label preserved
-    assert finalized["fields"][2]["missing_policy"] == "keep_placeholder"
+    assert [f["label"] for f in dismissed_fields] == ["Notice period"]
+    assert active_fields[1]["label"] == "Family status"  # new label preserved
+    assert active_fields[2]["missing_policy"] == "keep_placeholder"
 
     # Guardrail 1: zero remaining CV fields (only manual slot left) is rejected
-    with pytest.raises(TemplateValidationError, match="at least one"):
+    with pytest.raises(TemplateValidationError, match="locked|at least one"):
         finalize_template_schema(
             draft=draft,
             confirmation=ConfirmTemplateInput(
@@ -454,6 +462,7 @@ async def test_finalize_omits_dismissed_items_and_enforces_guardrails() -> None:
                     ConfirmFieldInput(
                         key=email_f.key, matched_key="contact_email", rule="remove_line"
                     ),
+                    ConfirmFieldInput(key=manual_f.key, matched_key=None, rule="leave_blank"),
                 ],
                 instruction_ids=[],
             ),
@@ -481,10 +490,31 @@ async def test_finalize_omits_dismissed_items_and_enforces_guardrails() -> None:
             confirmation=ConfirmTemplateInput(
                 fields=[
                     ConfirmFieldInput(
+                        key=email_f.key, matched_key="contact_email", rule="leave_blank"
+                    ),
+                    ConfirmFieldInput(
                         key=family_f.key, matched_key="marital_status", rule="remove_line"
                     ),
                     ConfirmFieldInput(
                         key=notice_f.key, matched_key="marital_status", rule="leave_blank"
+                    ),
+                    ConfirmFieldInput(key=manual_f.key, matched_key=None, rule="leave_blank"),
+                ],
+                instruction_ids=[],
+            ),
+        )
+
+    # Guardrail 5: locked fields (contact or manual) cannot be dismissed
+    with pytest.raises(TemplateValidationError, match="locked"):
+        finalize_template_schema(
+            draft=draft,
+            confirmation=ConfirmTemplateInput(
+                fields=[
+                    ConfirmFieldInput(
+                        key=email_f.key, matched_key="contact_email", rule="leave_blank"
+                    ),
+                    ConfirmFieldInput(
+                        key=family_f.key, matched_key="marital_status", rule="remove_line"
                     ),
                 ],
                 instruction_ids=[],
@@ -606,8 +636,8 @@ async def test_multi_anchor_field_persists_all_targets_and_dismiss_omits_all() -
     )
     assert len(by_label["Current position"].targets) == 2
 
-    # Confirm keeping Email and dismissing Current position -> Email keeps both targets;
-    # dismissed Current position and all of its targets are omitted.
+    # Confirm keeping Email and dismissing Current position -> Email stays active with both targets;
+    # dismissed Current position is persisted with dismissed=True so Edit rules can restore it.
     finalized = finalize_template_schema(
         draft=draft,
         confirmation=ConfirmTemplateInput(
@@ -620,8 +650,11 @@ async def test_multi_anchor_field_persists_all_targets_and_dismiss_omits_all() -
         ),
     )
 
-    assert len(finalized["fields"]) == 1
-    saved_email = finalized["fields"][0]
+    active_fields = [f for f in finalized["fields"] if not f["dismissed"]]
+    dismissed_fields = [f for f in finalized["fields"] if f["dismissed"]]
+    assert len(active_fields) == 1
+    assert [f["label"] for f in dismissed_fields] == ["Current position"]
+    saved_email = active_fields[0]
     assert saved_email["key"] == "email"
     assert saved_email["targets"] == [
         {
@@ -668,3 +701,191 @@ async def test_mock_parser_groups_repeated_cv_fields_from_unseen_docx() -> None:
     assert by_label["Email"].lock == "contact"
     assert [t.anchor for t in by_label["Email"].targets] == ["p1", "t0_r1_c1"]
     assert [t.label_anchor for t in by_label["Email"].targets] == [None, "t0_r1_c0"]
+
+
+async def test_instructions_carry_type_and_scope_and_date_format_override_persists() -> None:
+    from app.services.templates import (
+        RevisionFieldInput,
+        RevisionInstructionInput,
+        TemplateRevisionInput,
+        build_template_revision_schema,
+    )
+
+    parse_payload = {
+        "date_format": "MMMM YYYY",
+        "cover_metadata": [],
+        "fields": [
+            {
+                "label": "Education",
+                "kind": "section_list",
+                "kind_label": "Section · list",
+                "section": "Education",
+                "targets": [
+                    {
+                        "anchor": "p1",
+                        "label_anchor": None,
+                        "fill_pattern": "whole_line",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "default_rule": "leave_blank",
+            },
+            {
+                "label": "Hobbies",
+                "kind": "single",
+                "kind_label": "Single value",
+                "section": "Personal Details",
+                "targets": [
+                    {
+                        "anchor": "p4",
+                        "label_anchor": None,
+                        "fill_pattern": "label_value",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "default_rule": "remove_line",
+            },
+        ],
+        "instructions": [
+            {
+                "text": "List from oldest to most recent.",
+                "type": "ordering",
+                "scope": "Education",
+                "anchors": ["p2"],
+            },
+            {
+                "text": "Highest degree in bold.",
+                "type": "formatting",
+                "scope": "Education",
+                "anchors": ["p3"],
+            },
+            {
+                "text": "Only the last 10 years.",
+                "type": "content_guidance",
+                "scope": None,
+                "anchors": ["p5"],
+            },
+        ],
+    }
+    ai = RecordingAIClient(parse_result=parse_payload)
+
+    draft = await parse_and_match_template(
+        docx_bytes=_sample_docx(),
+        file_name="typed_instructions.docx",
+        active_schema=None,
+        ai_client=ai,
+    )
+
+    assert [(i.type, i.scope.label, i.scope.section_key) for i in draft.instructions] == [
+        ("ordering", "Education", "education"),
+        ("formatting", "Education", "education"),
+        ("content_guidance", None, None),
+    ]
+
+    # Confirm keeping Education (dismissing Hobbies), keeping inst_1 & inst_2 (dismissing inst_3),
+    # and overriding date_format to DD/MM/YYYY.
+    by_label = {f.label: f for f in draft.fields}
+    confirmed = finalize_template_schema(
+        draft=draft,
+        confirmation=ConfirmTemplateInput(
+            fields=[
+                ConfirmFieldInput(
+                    key=by_label["Education"].key, matched_key=None, rule="leave_blank"
+                ),
+            ],
+            instruction_ids=["inst_1", "inst_2"],
+            date_format="DD/MM/YYYY",
+            date_format_set=True,
+        ),
+    )
+
+    assert confirmed["date_format_detected"] == "MMMM YYYY"
+    assert confirmed["date_format"] == "DD/MM/YYYY"
+    inst_by_id = {i["id"]: i for i in confirmed["instructions"]}
+    assert inst_by_id["inst_1"]["type"] == "ordering"
+    assert inst_by_id["inst_1"]["scope"]["label"] == "Education"
+    assert inst_by_id["inst_1"]["dismissed"] is False
+    assert inst_by_id["inst_3"]["type"] == "content_guidance"
+    assert inst_by_id["inst_3"]["dismissed"] is True
+
+    # Dismissed field Hobbies must NOT appear in active_fields when matching a future upload
+    next_draft = await parse_and_match_template(
+        docx_bytes=_sample_docx(),
+        file_name="next_upload.docx",
+        active_schema=confirmed,
+        ai_client=RecordingAIClient(parse_result=parse_payload),
+    )
+    assert [opt.key for opt in next_draft.active_fields] == ["education"]
+
+    # Edit existing rules (zero AI): flip Education to remove_line, restore Hobbies,
+    # dismiss inst_2 and restore inst_3, and reset date_format to detected (None -> MMMM YYYY).
+    revised = build_template_revision_schema(
+        source_schema=confirmed,
+        revision=TemplateRevisionInput(
+            fields=[
+                RevisionFieldInput(key="education", rule="remove_line", dismissed=False),
+                RevisionFieldInput(key="hobbies", rule="leave_blank", dismissed=False),
+            ],
+            instructions=[
+                RevisionInstructionInput(id="inst_1", dismissed=False),
+                RevisionInstructionInput(id="inst_2", dismissed=True),
+                RevisionInstructionInput(id="inst_3", dismissed=False),
+            ],
+            date_format="MMMM YYYY",
+            date_format_set=True,
+        ),
+    )
+
+    assert revised["date_format_detected"] == "MMMM YYYY"
+    assert revised["date_format"] == "MMMM YYYY"
+    rev_fields = {f["key"]: f for f in revised["fields"]}
+    assert rev_fields["education"]["missing_policy"] == "remove_line"
+    assert rev_fields["education"]["dismissed"] is False
+    assert rev_fields["hobbies"]["missing_policy"] == "leave_blank"
+    assert rev_fields["hobbies"]["dismissed"] is False
+    rev_insts = {i["id"]: i for i in revised["instructions"]}
+    assert rev_insts["inst_2"]["dismissed"] is True
+    assert rev_insts["inst_3"]["dismissed"] is False
+
+    # Revision guardrail: dismissing all CV fields is rejected
+    with pytest.raises(TemplateValidationError, match="at least one"):
+        build_template_revision_schema(
+            source_schema=confirmed,
+            revision=TemplateRevisionInput(
+                fields=[
+                    RevisionFieldInput(key="education", rule="leave_blank", dismissed=True),
+                    RevisionFieldInput(key="hobbies", rule="remove_line", dismissed=True),
+                ],
+                instructions=[],
+            ),
+        )
+
+
+async def test_mock_parser_detects_typed_scoped_instructions_and_null_date_format() -> None:
+    doc = Document()
+    doc.add_paragraph("Date:\t")
+    doc.add_paragraph("Education")
+    doc.add_paragraph("List from oldest to most recent.")
+    doc.add_paragraph("Highest degree in bold.")
+    doc.add_paragraph("Professional Career")
+    doc.add_paragraph("Only the last 10 years.")
+    buf = BytesIO()
+    doc.save(buf)
+
+    draft = await parse_and_match_template(
+        docx_bytes=buf.getvalue(),
+        file_name="scoped.docx",
+        active_schema=None,
+        ai_client=MockAIClient(),
+    )
+
+    assert draft.date_format is None
+    assert [(i.type, i.scope.label) for i in draft.instructions] == [
+        ("ordering", "Education"),
+        ("formatting", "Education"),
+        ("content_guidance", "Professional Career"),
+    ]

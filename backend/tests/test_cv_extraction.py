@@ -16,12 +16,14 @@ from app.services.cv_extraction import (
     EXTRACT_OUTPUT_HEADROOM_TOKENS,
     EXTRACT_VISION_OUTPUT_TOKENS_PER_PAGE,
     PROVISIONED_TPM_LIMIT,
+    build_extraction_instructions,
     build_extraction_schema,
     classify_cv,
     classify_max_output_tokens,
     extract_cv_fields,
     extract_max_output_tokens,
     extract_output_ceiling,
+    template_has_bold_instruction,
 )
 from app.services.pdf_ingestion import PdfPayload
 from app.services.token_bucket import SlidingWindowTokenBucket, estimate_input_tokens
@@ -497,3 +499,51 @@ async def test_azure_openai_client_handles_vision_max_tokens_and_retry_after_ms(
     assert calls[0]["store"] is False
     assert calls[0]["max_output_tokens"] == 150
     assert calls[0]["input"][0]["content"][1]["type"] == "input_image"
+
+
+def test_extraction_ignores_dismissed_fields_and_dismissed_instructions() -> None:
+    schema: dict[str, Any] = {
+        "fields": [
+            {
+                "key": "email",
+                "label": "Email",
+                "kind": "single",
+                "lock": "contact",
+                "dismissed": False,
+            },
+            {
+                "key": "hobbies",
+                "label": "Hobbies",
+                "kind": "single",
+                "lock": None,
+                "dismissed": True,
+            },
+        ],
+        "instructions": [
+            {
+                "id": "inst_1",
+                "type": "formatting",
+                "scope": {"section_key": "education", "field_key": None, "label": "Education"},
+                "text": "Highest degree in bold.",
+                "anchors": ["p2"],
+                "dismissed": True,
+            },
+            {
+                "id": "inst_2",
+                "type": "ordering",
+                "scope": {"section_key": "education", "field_key": None, "label": "Education"},
+                "text": "List oldest first.",
+                "anchors": ["p3"],
+                "dismissed": False,
+            },
+        ],
+    }
+
+    extraction_schema = build_extraction_schema(schema)
+    assert list(extraction_schema["properties"]["fields"]["properties"].keys()) == ["email"]
+    assert template_has_bold_instruction(schema) is False
+
+    prompt = build_extraction_instructions(schema)
+    assert "Hobbies" not in prompt
+    assert "Highest degree in bold." not in prompt
+    assert "List oldest first." in prompt

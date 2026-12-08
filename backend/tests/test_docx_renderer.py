@@ -896,3 +896,100 @@ def test_empty_education_clears_entire_prototype_row_when_target_is_first_cell()
     assert example_period not in rendered_text
     assert rendered.blank_fields == ("Education",)
     assert [cell.text for cell in out_doc.tables[0].rows[0].cells] == ["", ""]
+
+
+def test_renderer_ignores_dismissed_fields_and_dismissed_instructions() -> None:
+    doc = Document()
+    doc.add_paragraph("Email:\tanna@example.com")
+    doc.add_paragraph("Disclaimer:\tKeep confidential")
+    doc.add_paragraph("False positive note: never strip me")
+    doc.add_paragraph("Date:\tMarch 2025")
+
+    schema: dict[str, Any] = {
+        "date_format_detected": "MMMM YYYY",
+        "date_format": "DD/MM/YYYY",
+        "cover_metadata": [
+            {
+                "kind": "date",
+                "label": "Date",
+                "anchor": "p3",
+                "fill_pattern": "label_value",
+                "placeholder": None,
+            }
+        ],
+        "fields": [
+            {
+                "key": "email",
+                "label": "Email",
+                "kind": "single",
+                "kind_label": "Contact detail",
+                "section": None,
+                "targets": [
+                    {
+                        "anchor": "p0",
+                        "label_anchor": None,
+                        "fill_pattern": "label_value",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": "contact",
+                "missing_policy": "leave_blank",
+                "dismissed": False,
+            },
+            {
+                "key": "disclaimer",
+                "label": "Disclaimer",
+                "kind": "single",
+                "kind_label": "Single value",
+                "section": None,
+                "targets": [
+                    {
+                        "anchor": "p1",
+                        "label_anchor": None,
+                        "fill_pattern": "label_value",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "missing_policy": "remove_line",
+                "dismissed": True,
+            },
+        ],
+        "instructions": [
+            {
+                "id": "inst_1",
+                "type": "content_guidance",
+                "scope": {"section_key": None, "field_key": None, "label": None},
+                "text": "False positive note: never strip me",
+                "anchors": ["p2"],
+                "dismissed": True,
+            }
+        ],
+    }
+
+    rendered = render_candidate_report(
+        template_docx_bytes=_save_doc(doc),
+        template_schema=schema,
+        extracted_data={
+            "full_name": "Nora Lind",
+            "current_role": None,
+            "current_company": None,
+            "fields": {"email": "nora@example.com"},
+        },
+        job_title="CEO",
+        hiring_company="Acme",
+        prepared_by_email="mgr@fabrikam.example",
+        generated_at=datetime(2026, 12, 8, 10, 0, tzinfo=UTC),
+    )
+
+    out_doc = Document(BytesIO(rendered.docx_bytes))
+    paragraphs = [p.text for p in out_doc.paragraphs]
+    assert paragraphs == [
+        "Email:\tnora@example.com",
+        "Disclaimer:\tKeep confidential",
+        "False positive note: never strip me",
+        "Date:\t08/12/2026",
+    ]
+    assert rendered.blank_fields == ()

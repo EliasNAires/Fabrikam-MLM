@@ -36,16 +36,25 @@ __all__ = [
     "FieldKind",
     "FieldLock",
     "FillPattern",
+    "InstructionScope",
+    "InstructionType",
     "MatchKind",
     "MissingRule",
     "ParsedTemplateDraft",
+    "RevisionFieldInput",
+    "RevisionInstructionInput",
     "StoredDraft",
     "TEMPLATE_PARSE_INSTRUCTIONS",
     "TEMPLATE_PARSE_JSON_SCHEMA",
+    "TemplateRevisionInput",
     "TemplateValidationError",
+    "build_template_revision_schema",
     "finalize_template_schema",
+    "infer_instruction_type",
     "normalize_label",
+    "normalize_stored_instruction",
     "parse_and_match_template",
+    "rebase_draft_against_active",
     "slugify_key",
 ]
 
@@ -54,6 +63,7 @@ FieldLock = Literal["contact", "manual"] | None
 MissingRule = Literal["leave_blank", "remove_line"]
 MatchKind = Literal["same_label", "suggested", "new"]
 FillPattern = Literal["whole_line", "label_value", "inline", "table_cell"]
+InstructionType = Literal["formatting", "ordering", "content_guidance"]
 CoverMetadataKind = Literal[
     "candidate_name", "job_title", "hiring_company", "date", "prepared_by"
 ]
@@ -138,10 +148,18 @@ Classify outline elements into five buckets:
    `placeholder` set to the verbatim placeholder text. `lock: "manual"` is ONLY for
    consultant commentary/assessment slots; any labeled field whose value can come from a
    CV (e.g., Nationality, Marital status, Year of birth) is a CV field, never manual.
-5. Generator instructions -> ONLY explicit editorial rules telling how to format or order
-   candidate content (e.g., "in chronological order", "most important education in bold").
-   Record their exact anchor indices. NEVER classify legal/confidentiality disclaimers or
-   generic example row labels ("Free text, including...") as generator instructions.
+5. Generator instructions -> ALL explicit editorial notes telling whoever fills the report
+   how to format, order, or scope candidate content:
+   - `type: "formatting"`: visual emphasis/styling rules (e.g., "most important education in bold",
+     "(bold)").
+   - `type: "ordering"`: sorting rules (e.g., "in chronological order", "oldest to most recent").
+   - `type: "content_guidance"`: inline content-scoping notes (e.g., "Only the last 10 years",
+     "Short description of company", "Free text, including reporting line, achievements, etc.").
+   - Set `scope` to the target section label (e.g., "Education"), `"Section › Field"` when
+     narrower, or `null` if it applies to the whole report.
+   - Record their exact anchor indices so the renderer strips them from reports. NEVER classify
+     legal/confidentiality disclaimers or manual consultant commentary placeholders
+     ("[Write your comments on the candidate here.]") as generator instructions.
 
 Return strictly valid JSON matching the schema. Never invent anchors not in the outline."""
 
@@ -240,9 +258,14 @@ TEMPLATE_PARSE_JSON_SCHEMA: dict[str, Any] = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["text", "anchors"],
+                "required": ["text", "type", "scope", "anchors"],
                 "properties": {
                     "text": {"type": "string"},
+                    "type": {
+                        "type": "string",
+                        "enum": ["formatting", "ordering", "content_guidance"],
+                    },
+                    "scope": {"type": ["string", "null"]},
                     "anchors": {"type": "array", "items": {"type": "string"}},
                 },
             },
@@ -305,16 +328,36 @@ class CoverMetadataAnchor:
 
 
 @dataclass(frozen=True)
+class InstructionScope:
+    section_key: str | None = None
+    field_key: str | None = None
+    label: str | None = None
+
+    def to_schema_dict(self) -> dict[str, Any]:
+        return {
+            "section_key": self.section_key,
+            "field_key": self.field_key,
+            "label": self.label,
+        }
+
+
+@dataclass(frozen=True)
 class DraftInstruction:
     id: str
     text: str
     anchors: tuple[str, ...]
+    type: InstructionType = "content_guidance"
+    scope: InstructionScope = field(default_factory=InstructionScope)
+    dismissed: bool = False
 
-    def to_schema_dict(self) -> dict[str, Any]:
+    def to_schema_dict(self, *, dismissed: bool | None = None) -> dict[str, Any]:
         return {
             "id": self.id,
+            "type": self.type,
+            "scope": self.scope.to_schema_dict(),
             "text": self.text,
             "anchors": list(self.anchors),
+            "dismissed": self.dismissed if dismissed is None else dismissed,
         }
 
 
@@ -390,6 +433,29 @@ class ConfirmFieldInput:
 class ConfirmTemplateInput:
     fields: list[ConfirmFieldInput]
     instruction_ids: list[str] = field(default_factory=list)
+    date_format: str | None = None
+    date_format_set: bool = False
+
+
+@dataclass(frozen=True)
+class RevisionFieldInput:
+    key: str
+    rule: MissingRule
+    dismissed: bool = False
+
+
+@dataclass(frozen=True)
+class RevisionInstructionInput:
+    id: str
+    dismissed: bool = False
+
+
+@dataclass(frozen=True)
+class TemplateRevisionInput:
+    fields: list[RevisionFieldInput]
+    instructions: list[RevisionInstructionInput] = field(default_factory=list)
+    date_format: str | None = None
+    date_format_set: bool = False
 
 
 def normalize_label(label: str) -> str:
@@ -421,12 +487,14 @@ def _no_fields_error(file_name: str) -> TemplateParseError:
 
 
 def _extract_active_options(active_schema: dict[str, Any] | None) -> list[ActiveFieldOption]:
-    """Return active CV fields (manual slots are always locked and excluded from matching)."""
+    """Return active CV fields (manual slots and dismissed fields are excluded from matching)."""
     if not active_schema:
         return []
     options: list[ActiveFieldOption] = []
     for raw in active_schema.get("fields", []):
         if not isinstance(raw, dict):
+            continue
+        if raw.get("dismissed"):
             continue
         raw_lock = raw.get("lock")
         if raw_lock == "manual":
@@ -490,7 +558,121 @@ def _parse_cover_metadata(raw_items: Any) -> tuple[CoverMetadataAnchor, ...]:
     return tuple(anchors)
 
 
-def _parse_instructions(raw_items: Any) -> tuple[DraftInstruction, ...]:
+_ORDERING_KEYWORDS = (
+    "chronological",
+    "oldest",
+    "most recent",
+    "newest",
+    "reverse",
+    "earliest",
+    "latest first",
+    "order",
+)
+_FORMATTING_KEYWORDS = (
+    "bold",
+    "italic",
+    "underline",
+    "highlight",
+    "uppercase",
+    "capital",
+    "font",
+    "bullet",
+    "colour",
+    "color",
+)
+
+
+def infer_instruction_type(text: str) -> InstructionType:
+    lower = text.lower()
+    if any(kw in lower for kw in _ORDERING_KEYWORDS):
+        return "ordering"
+    if any(kw in lower for kw in _FORMATTING_KEYWORDS):
+        return "formatting"
+    return "content_guidance"
+
+
+def _coerce_instruction_type(raw_type: Any, text: str) -> InstructionType:
+    if raw_type in ("formatting", "ordering", "content_guidance"):
+        return raw_type
+    return infer_instruction_type(text)
+
+
+def _resolve_instruction_scope(
+    raw_scope: Any,
+    fields: list[DraftFieldItem] | None = None,
+) -> InstructionScope:
+    if isinstance(raw_scope, dict):
+        section_key = raw_scope.get("section_key")
+        field_key = raw_scope.get("field_key")
+        label = raw_scope.get("label")
+        return InstructionScope(
+            section_key=str(section_key).strip() or None if section_key else None,
+            field_key=str(field_key).strip() or None if field_key else None,
+            label=str(label).strip() or None if label else None,
+        )
+    if not isinstance(raw_scope, str):
+        return InstructionScope()
+    cleaned = raw_scope.strip()
+    if not cleaned or normalize_label(cleaned) in ("whole report", "report", "global", "general"):
+        return InstructionScope()
+
+    parts = [p.strip() for p in re.split(r"\s*[›>]\s*", cleaned) if p.strip()]
+    section_part = parts[0] if parts else cleaned
+    field_part = parts[1] if len(parts) > 1 else None
+
+    section_key: str | None = None
+    field_key: str | None = None
+    norm_section = normalize_label(section_part)
+    norm_field = normalize_label(field_part) if field_part else None
+
+    for item in fields or []:
+        if norm_field and normalize_label(item.label) == norm_field:
+            field_key = item.key
+            if item.section and normalize_label(item.section) == norm_section:
+                section_key = slugify_key(item.section, set())
+        elif not norm_field:
+            if item.section and normalize_label(item.section) == norm_section:
+                section_key = slugify_key(item.section, set())
+            elif normalize_label(item.label) == norm_section:
+                if item.kind in ("section_list", "section_nested"):
+                    section_key = item.key
+                else:
+                    field_key = item.key
+                    if item.section:
+                        section_key = slugify_key(item.section, set())
+
+    if section_key is None and section_part:
+        section_key = slugify_key(section_part, set())
+
+    return InstructionScope(
+        section_key=section_key,
+        field_key=field_key,
+        label=cleaned,
+    )
+
+
+def normalize_stored_instruction(raw: dict[str, Any], idx: int) -> dict[str, Any]:
+    """Normalize a persisted instruction dict, filling defaults for pre-Task-12b schemas."""
+    text = str(raw.get("text", "")).strip()
+    inst_id = str(raw.get("id") or f"inst_{idx}").strip() or f"inst_{idx}"
+    inst_type = _coerce_instruction_type(raw.get("type"), text)
+    scope = _resolve_instruction_scope(raw.get("scope"))
+    anchors = [str(a).strip() for a in (raw.get("anchors") or []) if str(a).strip()]
+    dismissed = bool(raw.get("dismissed", False))
+    return {
+        "id": inst_id,
+        "type": inst_type,
+        "scope": scope.to_schema_dict(),
+        "text": text,
+        "anchors": anchors,
+        "dismissed": dismissed,
+    }
+
+
+def _parse_instructions(
+    raw_items: Any,
+    fields: list[DraftFieldItem] | None = None,
+) -> tuple[DraftInstruction, ...]:
     parsed: list[DraftInstruction] = []
     for idx, inst in enumerate(raw_items or [], start=1):
         if not isinstance(inst, dict):
@@ -499,7 +681,18 @@ def _parse_instructions(raw_items: Any) -> tuple[DraftInstruction, ...]:
         if not text:
             continue
         anchors = tuple(str(a).strip() for a in (inst.get("anchors") or []) if str(a).strip())
-        parsed.append(DraftInstruction(id=f"inst_{idx}", text=text, anchors=anchors))
+        inst_type = _coerce_instruction_type(inst.get("type"), text)
+        scope = _resolve_instruction_scope(inst.get("scope"), fields=fields)
+        parsed.append(
+            DraftInstruction(
+                id=f"inst_{idx}",
+                type=inst_type,
+                scope=scope,
+                text=text,
+                anchors=anchors,
+                dismissed=False,
+            )
+        )
     return tuple(parsed)
 
 
@@ -822,7 +1015,35 @@ async def parse_and_match_template(
         date_format=date_format,
         cover_metadata=_parse_cover_metadata(parsed_raw.get("cover_metadata")),
         fields=tuple(matched_fields),
-        instructions=_parse_instructions(parsed_raw.get("instructions")),
+        instructions=_parse_instructions(parsed_raw.get("instructions"), fields=matched_fields),
+        active_fields=tuple(active_options),
+        dropped_labels=dropped_labels,
+    )
+
+
+async def rebase_draft_against_active(
+    *,
+    parsed: ParsedTemplateDraft,
+    active_schema: dict[str, Any] | None,
+    ai_client: AIClient,
+) -> ParsedTemplateDraft:
+    """Re-match an already-parsed draft against a newly active template (no re-parse AI call)."""
+    reset_fields = [
+        replace(f, matched_key=None, match_kind="new")
+        for f in parsed.fields
+    ]
+    active_options = _extract_active_options(active_schema)
+    matched_fields, claimed_active_keys = await _match_fields_against_active(
+        fields=reset_fields,
+        active_options=active_options,
+        ai_client=ai_client,
+    )
+    dropped_labels = tuple(
+        opt.label for opt in active_options if opt.key not in claimed_active_keys
+    )
+    return replace(
+        parsed,
+        fields=tuple(matched_fields),
         active_fields=tuple(active_options),
         dropped_labels=dropped_labels,
     )
@@ -833,14 +1054,14 @@ def finalize_template_schema(
     draft: ParsedTemplateDraft,
     confirmation: ConfirmTemplateInput,
 ) -> dict[str, Any]:
-    """Apply Manager decisions (Dismiss, rematches, rules) and validate all schema guardrails."""
+    """Apply Manager decisions (Dismiss, rematches, rules, date_format) and validate guardrails."""
     draft_fields_by_key = {f.key: f for f in draft.fields}
     active_keys = {opt.key for opt in draft.active_fields}
     draft_instructions_by_id = {inst.id: inst for inst in draft.instructions}
 
     seen_draft_keys: set[str] = set()
     claimed_matched_keys: set[str] = set()
-    selected_pairs: list[tuple[DraftFieldItem, ConfirmFieldInput]] = []
+    submitted_by_draft_key: dict[str, ConfirmFieldInput] = {}
 
     for submitted in confirmation.fields:
         if submitted.key in seen_draft_keys:
@@ -873,29 +1094,45 @@ def finalize_template_schema(
                 )
             claimed_matched_keys.add(submitted.matched_key)
 
-        selected_pairs.append((draft_field, submitted))
+        submitted_by_draft_key[submitted.key] = submitted
 
-    if not any(df.lock != "manual" for df, _ in selected_pairs):
+    # Locked fields (contact, manual) cannot be dismissed (Task 12a guardrail)
+    for draft_field in draft.fields:
+        if (
+            draft_field.lock in ("contact", "manual")
+            and draft_field.key not in submitted_by_draft_key
+        ):
+            raise TemplateValidationError(
+                f"Field '{draft_field.label}' is locked ({draft_field.lock}) and cannot be "
+                "dismissed."
+            )
+
+    if not any(
+        draft_fields_by_key[k].lock != "manual" for k in submitted_by_draft_key
+    ):
         raise TemplateValidationError(
             "A template must retain at least one CV field before it can be confirmed."
         )
 
-    kept_instructions: list[dict[str, Any]] = []
-    seen_instruction_ids: set[str] = set()
+    kept_instruction_ids: set[str] = set()
     for inst_id in confirmation.instruction_ids:
-        if inst_id in seen_instruction_ids:
-            continue
-        inst = draft_instructions_by_id.get(inst_id)
-        if inst is None:
+        if inst_id not in draft_instructions_by_id:
             raise TemplateValidationError(f"Unknown instruction id '{inst_id}'.")
-        seen_instruction_ids.add(inst_id)
-        kept_instructions.append(inst.to_schema_dict())
+        kept_instruction_ids.add(inst_id)
+
+    final_instructions = [
+        inst.to_schema_dict(dismissed=inst.id not in kept_instruction_ids)
+        for inst in draft.instructions
+    ]
 
     used_final_keys: set[str] = set(claimed_matched_keys)
     final_fields: list[dict[str, Any]] = []
 
-    for draft_field, submitted in selected_pairs:
-        if submitted.matched_key is not None:
+    for draft_field in draft.fields:
+        submitted = submitted_by_draft_key.get(draft_field.key)
+        dismissed = submitted is None
+
+        if submitted is not None and submitted.matched_key is not None:
             final_key = submitted.matched_key
         elif draft_field.key not in used_final_keys:
             final_key = draft_field.key
@@ -907,8 +1144,10 @@ def finalize_template_schema(
             missing_policy = "keep_placeholder"
         elif draft_field.lock == "contact":
             missing_policy = "leave_blank"
-        else:
+        elif submitted is not None:
             missing_policy = submitted.rule
+        else:
+            missing_policy = draft_field.rule
 
         final_fields.append(
             {
@@ -921,12 +1160,128 @@ def finalize_template_schema(
                 "extra_example_anchors": list(draft_field.extra_example_anchors),
                 "lock": draft_field.lock,
                 "missing_policy": missing_policy,
+                "dismissed": dismissed,
             }
         )
 
+    effective_date_format = (
+        confirmation.date_format if confirmation.date_format_set else draft.date_format
+    )
+
     return {
-        "date_format": draft.date_format,
+        "date_format_detected": draft.date_format,
+        "date_format": effective_date_format,
         "cover_metadata": [item.to_schema_dict() for item in draft.cover_metadata],
         "fields": final_fields,
-        "instructions": kept_instructions,
+        "instructions": final_instructions,
+    }
+
+
+def build_template_revision_schema(
+    *,
+    source_schema: dict[str, Any],
+    revision: TemplateRevisionInput,
+) -> dict[str, Any]:
+    """Produce a revised TEMPLATE.schema from an active template with zero AI calls."""
+    source_fields = [
+        dict(f) for f in (source_schema.get("fields") or []) if isinstance(f, dict)
+    ]
+    source_fields_by_key = {str(f.get("key") or ""): f for f in source_fields}
+
+    field_updates: dict[str, RevisionFieldInput] = {}
+    for item in revision.fields:
+        if item.key in field_updates:
+            raise TemplateValidationError(
+                f"Duplicate field key '{item.key}' in revision payload."
+            )
+        source_field = source_fields_by_key.get(item.key)
+        if source_field is None:
+            raise TemplateValidationError(f"Unknown field key '{item.key}'.")
+        lock = source_field.get("lock")
+        if lock in ("contact", "manual") and item.rule == "remove_line":
+            raise TemplateValidationError(
+                f"Field '{source_field.get('label', item.key)}' is locked ({lock}) and cannot be "
+                "set to remove_line."
+            )
+        if lock in ("contact", "manual") and item.dismissed:
+            raise TemplateValidationError(
+                f"Field '{source_field.get('label', item.key)}' is locked ({lock}) and cannot be "
+                "dismissed."
+            )
+        field_updates[item.key] = item
+
+    updated_fields: list[dict[str, Any]] = []
+    for source_field in source_fields:
+        key = str(source_field.get("key") or "")
+        lock = source_field.get("lock")
+        update = field_updates.get(key)
+        dismissed = bool(source_field.get("dismissed", False))
+        if update is not None:
+            dismissed = update.dismissed
+            if lock == "manual":
+                missing_policy = "keep_placeholder"
+            elif lock == "contact":
+                missing_policy = "leave_blank"
+            else:
+                missing_policy = update.rule
+        else:
+            missing_policy = str(source_field.get("missing_policy") or "leave_blank")
+
+        next_field = dict(source_field)
+        next_field["missing_policy"] = missing_policy
+        next_field["dismissed"] = dismissed
+        updated_fields.append(next_field)
+
+    if not any(
+        not f.get("dismissed") and f.get("lock") != "manual" for f in updated_fields
+    ):
+        raise TemplateValidationError(
+            "A template must retain at least one CV field before it can be saved."
+        )
+
+    normalized_instructions = [
+        normalize_stored_instruction(raw, idx)
+        for idx, raw in enumerate(source_schema.get("instructions") or [], start=1)
+        if isinstance(raw, dict)
+    ]
+    instructions_by_id = {inst["id"]: inst for inst in normalized_instructions}
+
+    inst_updates: dict[str, RevisionInstructionInput] = {}
+    for item in revision.instructions:
+        if item.id in inst_updates:
+            raise TemplateValidationError(
+                f"Duplicate instruction id '{item.id}' in revision payload."
+            )
+        if item.id not in instructions_by_id:
+            raise TemplateValidationError(f"Unknown instruction id '{item.id}'.")
+        inst_updates[item.id] = item
+
+    updated_instructions: list[dict[str, Any]] = []
+    for inst in normalized_instructions:
+        next_inst = dict(inst)
+        if inst["id"] in inst_updates:
+            next_inst["dismissed"] = inst_updates[inst["id"]].dismissed
+        updated_instructions.append(next_inst)
+
+    date_format_detected = (
+        source_schema["date_format_detected"]
+        if "date_format_detected" in source_schema
+        else source_schema.get("date_format")
+    )
+    effective_date_format = (
+        revision.date_format
+        if revision.date_format_set
+        else source_schema.get("date_format")
+    )
+
+    return {
+        "date_format_detected": date_format_detected,
+        "date_format": effective_date_format,
+        "cover_metadata": [
+            dict(item)
+            for item in (source_schema.get("cover_metadata") or [])
+            if isinstance(item, dict)
+        ],
+        "fields": updated_fields,
+        "instructions": updated_instructions,
     }

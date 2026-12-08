@@ -610,7 +610,10 @@ def render_candidate_report(
     full_name = str(extracted_data.get("full_name") or "").strip()
     field_values: dict[str, Any] = extracted_data.get("fields") or {}
     allow_bold = template_has_bold_instruction(template_schema)
-    formatted_date = format_report_date(generated_at, template_schema.get("date_format"))
+    effective_date_format = template_schema.get("date_format") or template_schema.get(
+        "date_format_detected"
+    )
+    formatted_date = format_report_date(generated_at, effective_date_format)
 
     # 1. Cover / header metadata (in-place edits only)
     cover_values = {
@@ -648,10 +651,10 @@ def render_candidate_report(
         if label and label not in blank_fields:
             blank_fields.append(label)
 
-    # 2. Strip all generator instruction paragraphs (D3)
+    # 2. Strip all active generator instruction paragraphs (D3)
     instruction_anchor_ids: set[str] = set()
     for inst in template_schema.get("instructions") or []:
-        if not isinstance(inst, dict):
+        if not isinstance(inst, dict) or inst.get("dismissed"):
             continue
         for anchor_id in inst.get("anchors") or []:
             aid = str(anchor_id)
@@ -663,7 +666,7 @@ def render_candidate_report(
 
     # 3. Populate CV fields and queue structural deletions / XML node clones
     for field in template_schema.get("fields") or []:
-        if not isinstance(field, dict):
+        if not isinstance(field, dict) or field.get("dismissed"):
             continue
 
         lock = field.get("lock")

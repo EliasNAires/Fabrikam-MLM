@@ -80,11 +80,15 @@ class Template(Base):
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
     schema: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     docx_file_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    derived_from_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("templates.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, nullable=False
     )
 
     uploader: Mapped[User] = relationship("User")
+    derived_from: Mapped["Template | None"] = relationship("Template", remote_side="Template.id")
 
 
 class Candidate(Base):

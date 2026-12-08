@@ -22,10 +22,17 @@ _INSTRUCTION_HINTS = (
     "chronological",
     "reverse chronological",
     "bold the",
+    "in bold",
     "highlight the",
     "order",
     "maximum ",
+    "only the last",
+    "short description",
+    "free text",
+    "reporting line",
 )
+_ORDERING_HINTS = ("oldest", "chronological", "reverse", "order", "most recent")
+_FORMATTING_HINTS = ("bold", "italic", "highlight", "underline")
 _SECTION_NESTED_HINTS = ("career", "experience", "employment", "work history")
 _SECTION_LIST_HINTS = ("education", "academic", "languages", "qualifications", "boards", "skills")
 
@@ -161,6 +168,7 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
         fields.append(entry)
 
     # Process paragraphs / headers / footers
+    current_section: str | None = None
     for idx, meta, text in non_table_lines:
         clean = text.replace("\\t", "\t").strip()
         lower = clean.lower()
@@ -210,7 +218,20 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
 
         # Generator instructions
         if any(hint in lower for hint in _INSTRUCTION_HINTS):
-            instructions.append({"text": clean, "anchors": [idx]})
+            if any(h in lower for h in _ORDERING_HINTS):
+                inst_type = "ordering"
+            elif any(h in lower for h in _FORMATTING_HINTS):
+                inst_type = "formatting"
+            else:
+                inst_type = "content_guidance"
+            instructions.append(
+                {
+                    "text": clean,
+                    "type": inst_type,
+                    "scope": current_section,
+                    "anchors": [idx],
+                }
+            )
             continue
 
         # Label + value lines ("Label:\t..." or "Label: value")
@@ -232,7 +253,7 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
                 continue
             if norm_label == "date":
                 if date_format is None:
-                    date_format = _detect_date_format(raw_val) or "D MMMM YYYY"
+                    date_format = _detect_date_format(raw_val)
                 cover_metadata.append(
                     {
                         "kind": "date",
@@ -266,11 +287,17 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
                 )
                 continue
             if label and len(label) <= 60:
-                _classify_field(label=label, anchor=idx, fill_pattern="label_value")
+                _classify_field(
+                    label=label,
+                    anchor=idx,
+                    fill_pattern="label_value",
+                    section=current_section,
+                )
                 continue
 
         # Section headings
         if any(h in lower for h in _SECTION_NESTED_HINTS) and len(clean) <= 50:
+            current_section = clean
             _classify_field(
                 label=clean,
                 anchor=idx,
@@ -280,6 +307,7 @@ def _mock_parse_outline(input_text: str) -> dict[str, Any]:
             )
             continue
         if any(h in lower for h in _SECTION_LIST_HINTS) and len(clean) <= 50:
+            current_section = clean
             _classify_field(
                 label=clean,
                 anchor=idx,
