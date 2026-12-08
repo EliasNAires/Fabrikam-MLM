@@ -5,7 +5,13 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
 echo "==> Starting local Postgres and Azurite..."
-docker compose up -d
+docker compose up -d --wait
+
+echo "==> Applying database migrations..."
+(
+  cd backend
+  uv run alembic upgrade head
+)
 
 echo "==> Generating OpenAPI schema..."
 (
