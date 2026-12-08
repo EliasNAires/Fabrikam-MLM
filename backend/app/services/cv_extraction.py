@@ -209,7 +209,10 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
         ),
         (
             "- Match fields by meaning, not exact label: an Address/Location field takes the "
-            "CV's 'Location', 'Based in', or city/country line when no street address is given."
+            "CV's 'Location', 'Based in', or city/country line when no street address is given. "
+            "Sections match by meaning too: a Qualifications / Academic Background / Degrees "
+            "field takes the CV's Education entries; Experience / Career History / Employment "
+            "takes the CV's work history; Certifications / Training takes its courses."
         ),
         (
             "- When several requested fields are similar (e.g. Telephone and Private phone), put "

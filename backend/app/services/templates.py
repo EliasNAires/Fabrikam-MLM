@@ -75,6 +75,8 @@ Classify outline elements into five buckets:
    a cover/header token repeats across header, cover page, and confidentiality notice):
    - "candidate_name": candidate name placeholder on the cover page AND/OR page header
      (e.g., example name "Anna Lindqvist" or "Candidate Name" in both header and cover).
+     Any person placeholder such as "[Candidate]", "[Subject]", "[Name]", "Candidate:
+     [Subject]" is candidate_name, never a field. A document title line is boilerplate.
    - "job_title": open role title on the cover (e.g., "Chief Executive Officer" or
      inline "For the position of Job Title").
    - "hiring_company": client/company name on the cover AND inline inside any
@@ -111,7 +113,9 @@ Classify outline elements into five buckets:
    - For repeating sections (e.g., Education, Courses, Board Memberships, Other,
      Professional Career): emit EXACTLY ONE field per section using the section heading
      as `label` (`kind: "section_list"` for flat repeating items, `kind: "section_nested"`
-     for company -> multiple roles blocks). Set `targets[0].anchor` to the first prototype
+     for company -> multiple roles blocks; ANY work-history section, whatever its heading
+     (Experience, Career, Employment, Work History), whose prototype shows an employer line
+     plus role/period lines is section_nested). Set `targets[0].anchor` to the first prototype
      entry row and list ALL remaining example/placeholder rows of that section in
      `extra_example_anchors` so the renderer deletes them. For section_nested this means
      EVERY example paragraph under the section after the prototype (company description,
