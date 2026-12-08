@@ -21,7 +21,7 @@ sequenceDiagram
 
     M->>UI: Upload human-written .docx
     UI->>API: POST /api/templates/upload (require_manager)
-    API->>API: Validate .docx integrity & walk XML outline (python-docx)
+    API->>API: Enforce 10 MB cap (413), validate .docx & walk XML outline (python-docx)
     API->>AI: Parse outline -> TEMPLATE.schema (/responses, store: false)
     AI-->>API: Structured schema (anchors, locks, instructions, date_format)
     API->>DB: Fetch currently Active template (if any)
@@ -131,7 +131,7 @@ flowchart LR
 
 * **Role enforcement:** Every template governance route (`upload`, `rebase`, `confirm`, `cancel`, `reactivate`, `GET /api/templates/{id}/file`, `GET /api/templates/{id}/schema`, `POST /api/templates/{id}/revisions`) enforces `require_manager` via FastAPI `Depends`, returning `403 Forbidden` for Consultants. Read-only template metadata (`GET /api/templates`) remains accessible via API to authenticated users, while the `/templates` UI page restricts access to Managers.
 * **Template `.docx` download:** Managers can download any Active or Archived version via `GET /api/templates/{id}/file`, streamed from Blob Storage with `Content-Disposition: attachment` named `{stem} (v{n}).docx`.
-* **Single Active guarantee:** **Confirm**, **Edit rules** (`POST /api/templates/{id}/revisions`), and **Reactivate** each run in a single PostgreSQL transaction that demotes the current `active` row to `archived` before inserting or promoting the new `active` row, backed by a partial unique index (`WHERE status = 'active'`).
+* **Single Active guarantee:** **Confirm**, **Edit rules** (`POST /api/templates/{id}/revisions`), and **Reactivate** each run in a single PostgreSQL transaction that demotes the current `active` row to `archived` before inserting or promoting the new `active` row, backed by a partial unique index (`WHERE status = 'active'`); concurrent races hitting the unique index cleanly roll back and return `409 Conflict`.
 * **Immutability & D2:** Templates are never deleted (preserving `REPORT.template_id` references and instant rollback, and making shared `docx_file_path` across rule-edit revisions safe). Switching versions never mutates existing reports; new uploads and manual regenerations use the currently Active version.
 
 ---
