@@ -97,7 +97,9 @@ Classify outline elements into five buckets:
      labeled fields (such as Position and Company) into one field's `targets`.
    - Use `kind: "list"` (not "single") for a labeled field that naturally holds several
      short values, even when the template shows one line or a single example value
-     (e.g., Languages, Skills, Interests). Singular personal details stay `kind: "single"`
+     (e.g., Languages, Skills, Core Competencies, Interests); a section whose body is one
+     comma-separated example line is such a `list` field and must still be emitted.
+     Singular personal details stay `kind: "single"`
      (e.g., Nationality, Marital status, Year of birth, Address).
    - MULTI-ANCHOR GROUPING: Put multiple entries in `targets` ONLY when the EXACT SAME
      logical CV field (same value) appears in multiple places in the document (e.g., Email
@@ -121,8 +123,8 @@ Classify outline elements into five buckets:
      LinkedIn); never on Name or section fields. Set `default_rule: "leave_blank"` for
      core/contact fields and `"remove_line"` for optional personal details (Year of birth,
      Marital/Family status, Nationality, Languages, Interests, optional sections such as
-     Board Memberships or Other). Core sections are NEVER optional: Education and
-     Professional Career / Experience always use `"leave_blank"`.
+     Board Memberships, Core Competencies / Skills, or Other). Only Education and
+     Professional Career / Experience are mandatory sections and always use `"leave_blank"`.
 4. Manual hand-filled slots (e.g., "[Write your comments on the candidate here.]" or
    empty Comments section meant for the consultant to fill in Word) -> emit ONE field
    with `lock: "manual"`, `kind: "single"`, `kind_label: "Filled in by hand"`,
