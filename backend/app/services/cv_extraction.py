@@ -222,6 +222,10 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
             "without altering real spelling or names."
         ),
         (
+            "- Copy each `list` item as written in the CV, keeping qualifiers such as "
+            "proficiency levels in parentheses (e.g., 'English (Fluent)')."
+        ),
+        (
             "- Write open-ended periods with 'Present' as the end (e.g., '2019 – Present'), "
             "normalizing 'Today', 'Now', 'Current', 'To date' and kerning-garbled variants "
             "such as 'TO TO DAY'."
