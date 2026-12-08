@@ -90,18 +90,6 @@ Model `gpt-5.1-2025-11-13` via the personal profile (same request shape as the p
 
 All figures below come from the deliberately adversarial synthetic sets (dense 6–8 page executive CVs, scanned PDFs, kerning damage, two-column layouts, decoy contacts, renamed headings). They lean **worst-case**: they are lab measurements, not production statistics.
 
-**Quality — `main` before Task 8 vs. final code.** `held_out`: 6 templates × 18 CVs (before: 1 run; after: 4 runs). `held_out_v2`: 5 templates × 12 CVs (before: 2 runs; after: 3 runs).
-
-| KPI | `held_out` before → after | `held_out_v2` before → after |
-| :--- | :---: | :---: |
-| Extraction crashes on dense CVs | 2 → **0** | 2 per run → **0** |
-| Reports with leaked template text | 7.7% → **0%** | 31% → **0%** |
-| Career & list entries found (list F1) | 92.6% → **93.5–99.1%** | 70–77% → **98–99%** |
-| Single values (name, email, …) | 98.6% → **100%** | 88.9% → **100%** |
-| Template fields read correctly (anchor accuracy) | 93.2% → **97.8–100%** | 84–87% → **96–98%** |
-| Missing-field handling (exact blank-field list per report) | 100% → 81–100% | 50–64% → 62–81% |
-| Invented values | 0 → 2 values in 1 of 4 runs (one scanned CV; 0 in 12 targeted repeats) | 0 → 0 |
-
 **Headline — field-level recall & precision, final code, both exam sets pooled (7 runs, 3,700 expected values):**
 
 | KPI | Definition | Result |
@@ -111,23 +99,12 @@ All figures below come from the deliberately adversarial synthetic sets (dense 6
 
 Per set: `held_out` 97.1% recall / 95.6% precision; `held_out_v2` 98.8% / 98.5%.
 
-**Breakdown by field type** (counts, not per-report pass rates):
-
-| KPI | `held_out` (4 runs) | `held_out_v2` (3 runs) |
-| :--- | :---: | :---: |
-| Single values correct (scalar accuracy) | **100%** (304 / 304) | **100%** (54 / 54) |
-| Career & list entries — recall | **96.6%** (1,832 / 1,896) | **98.8%** (1,428 / 1,446) |
-| Career & list entries — precision | **95.0%** (1,832 / 1,929) | **98.4%** (1,428 / 1,451) |
-| Invented values in fields the CV leaves empty | 2 / 220 (0.9%) | 0 / 213 |
-
-List precision below 100% mostly reflects entries split or worded differently from the answer key (e.g., a role line merged with its period), not invented content; invented content is counted separately in the last row.
-
-Missing-field handling is scored all-or-nothing per report, so one disputed optional field (e.g., *Citizenship*, which the two exam sets themselves treat inconsistently) fails every report from that template.
-
 | Real-data check | Result |
 | :--- | :--- |
 | Two Fabrikam templates, fields read correctly | **174 / 175** (the miss only affects how the *Prepared by* line is filled) |
 | Six real Fabrikam CVs, manual review by owner | **All correct** |
+
+Detailed before/after and per-field-type metrics: [§6](#6-detailed-calibration-metrics).
 
 **Cost, speed & capacity** (192 CV extractions + 120 classifications on the final code; cost at gpt-5.1 list price of $1.25 / 1M input and $10 / 1M output tokens — check against the Azure price sheet before quoting):
 
@@ -152,3 +129,36 @@ Once `calibration/task-8` passes the Held-Out gate and merges to `main`. **Statu
 3. **SSE Stage Timing Calibration:** Compare live Application Insights stage durations (`Validating`, `Extracting`, `Generating`) against frontend progress weights and adjust if needed.
 4. **Microsoft Word Visual Sign-Off:** Open downloaded `.docx` reports and batch `.zip` in Microsoft Word across both Fabrikam templates and 1 unseen template.
 5. **Cleanup & Hygiene:** Delete test Position as Manager (verifying DB + Blob cascade) and run `git ls-files` to confirm `tmp-calibration/`, `.env`, and all `*.pdf`/`*.docx` files remain excluded from Git.
+
+## 6. Detailed Calibration Metrics
+
+Granular figures behind the §4b headline KPIs. Same adversarial synthetic sets and caveats.
+
+### Before vs. After Task 8
+
+`main` before Task 8 vs. final code. `held_out`: 6 templates × 18 CVs (before: 1 run; after: 4 runs). `held_out_v2`: 5 templates × 12 CVs (before: 2 runs; after: 3 runs).
+
+| KPI | `held_out` before → after | `held_out_v2` before → after |
+| :--- | :---: | :---: |
+| Extraction crashes on dense CVs | 2 → **0** | 2 per run → **0** |
+| Reports with leaked template text | 7.7% → **0%** | 31% → **0%** |
+| Career & list entries found (list F1) | 92.6% → **93.5–99.1%** | 70–77% → **98–99%** |
+| Single values (name, email, …) | 98.6% → **100%** | 88.9% → **100%** |
+| Template fields read correctly (anchor accuracy) | 93.2% → **97.8–100%** | 84–87% → **96–98%** |
+| Missing-field handling (exact blank-field list per report) | 100% → 81–100% | 50–64% → 62–81% |
+| Invented values | 0 → 2 values in 1 of 4 runs (one scanned CV; 0 in 12 targeted repeats) | 0 → 0 |
+
+Missing-field handling is scored all-or-nothing per report, so one disputed optional field (e.g., *Citizenship*, which the two exam sets themselves treat inconsistently) fails every report from that template.
+
+### Breakdown by Field Type — Final Code
+
+Counts pooled over all final-code runs, not per-report pass rates.
+
+| KPI | `held_out` (4 runs) | `held_out_v2` (3 runs) |
+| :--- | :---: | :---: |
+| Single values correct (scalar accuracy) | **100%** (304 / 304) | **100%** (54 / 54) |
+| Career & list entries — recall | **96.6%** (1,832 / 1,896) | **98.8%** (1,428 / 1,446) |
+| Career & list entries — precision | **95.0%** (1,832 / 1,929) | **98.4%** (1,428 / 1,451) |
+| Invented values in fields the CV leaves empty | 2 / 220 (0.9%) | 0 / 213 |
+
+List precision below 100% mostly reflects entries split or worded differently from the answer key (e.g., a role line merged with its period), not invented content; invented content is counted separately in the last row.
