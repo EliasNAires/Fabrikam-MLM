@@ -15,6 +15,8 @@ erDiagram
     string email
     string name
     string role "consultant or manager"
+    string password_hash
+    timestamp created_at
   }
   POSITION {
     uuid id PK
@@ -47,7 +49,7 @@ erDiagram
     int version_number
     string status "active or archived"
     string file_name "original .docx filename"
-    json schema "fields, locks, sections, instructions, date_format"
+    json schema "date_format, cover_metadata, fields, instructions"
     string docx_file_path "blob"
     timestamp created_at
   }
@@ -62,7 +64,7 @@ erDiagram
 ## Key Modeling Choices
 
 * **Candidate and Report are separate tables** (always 1:1) to mirror Fabrikam's own vocabulary.
-* **`TEMPLATE.schema` is JSON**, not a table of fields: templates contain lists and lists inside lists (e.g., Professional Career → companies → positions), and the schema is always read as a whole. Each field entry carries a permanent internal `key` (unique 1:1 within a schema, reused across versions when fields match so missing-field defaults carry over while preserving the new template's visible label, D13), its XML placement `targets[]` (`{anchor, label_anchor, fill_pattern, placeholder}` across one or more locations and four Word fill patterns, plus `extra_example_anchors` for example rows to delete), its `section`, its default missing-field rule, and an optional `lock` (`contact` | `manual` | `null`). The schema also records the template's `date_format` and any generator instructions alongside their XML paragraph indices (applied during extraction/rendering and stripped from output); untouched boilerplate and Manager-dismissed items are omitted. See [`template_management.md`](template_management.md) for the full mapping.
+* **`TEMPLATE.schema` is JSON**, not a table of fields: templates contain lists and lists inside lists (e.g., Professional Career → companies → positions), and the schema is always read as a whole. Its top-level keys are `date_format`, `cover_metadata`, `fields`, and `instructions`. Each entry in `fields[]` carries a permanent internal `key` (unique 1:1 within a schema, reused across versions when fields match so missing-field defaults carry over while preserving the new template's visible label, D13), its XML placement `targets[]` (`{anchor, label_anchor, fill_pattern, placeholder}` across one or more locations and four Word fill patterns, plus `extra_example_anchors` for example rows to delete), its `section`, its default missing-field rule (`missing_policy`), and an optional `lock` (`contact` | `manual` | `null`). `cover_metadata` maps auto-filled cover/header anchors (`Candidate Name`, `Job Title`, `Hiring Company`, `Date`, `Prepared by`), `date_format` records the template's date pattern, and `instructions` captures generator instructions alongside their XML paragraph indices (applied during extraction/rendering and stripped from output); untouched boilerplate and Manager-dismissed items are omitted. See [`template_management.md`](template_management.md) for the full mapping.
 * **`POSITION.created_by` and `TEMPLATE.uploaded_by`** record who created a Position or confirmed a Template version (`created_by_name` and `uploaded_by_name` are returned in API responses via `USER` joins).
 * **`REPORT.generated_by`** records the user who ran the latest generation or regeneration so `Prepared by` always prints that consultant's email (`prepared_by_email` and `template_version` are returned in API responses via `USER` and `TEMPLATE` joins).
 * **`REPORT.extracted_data`** stores the structured JSON extracted for that report (`{full_name, current_role, current_company, fields: {...}}`) so extracted values and the `headline` projection remain inspectable without re-parsing the `.docx`. It lives on Report because what gets extracted depends on the template used.

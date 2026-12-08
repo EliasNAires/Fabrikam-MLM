@@ -18,7 +18,7 @@ flowchart TB
         ACR["Azure Container Registry (ACR Basic)<br/>adminUserEnabled: false<br/>Immutable :&lt;git-sha&gt; Images"]
 
         subgraph ACA["Azure Container Apps Environment (Workload Profiles · Consumption)"]
-            FE["Frontend Container App<br/>Next.js Standalone (0.25 vCPU / 0.5 GiB)<br/>External HTTPS Ingress · Fixed 1:1 Replica<br/>Runtime env: BACKEND_URL only"]
+            FE["Frontend Container App<br/>Next.js Standalone (0.25 vCPU / 0.5 GiB)<br/>External HTTPS Ingress · Fixed 1:1 Replica<br/>Runtime env: BACKEND_URL, HOSTNAME, PORT (zero secrets)"]
             BE["Backend Container App<br/>FastAPI + Uvicorn (0.5 vCPU / 1 GiB)<br/>Internal Ingress Only · Fixed 1:1 Replica<br/>asyncio.Queue · Token Pacer · pymupdf · python-docx"]
         end
 
@@ -93,9 +93,10 @@ sequenceDiagram
 * **Idempotent Startup Bootstrap:** On Backend container start, `entrypoint.sh` executes:
   1. `alembic upgrade head` (applies schema migrations idempotently)
   2. `python -m app.services.seed` (seeds Consultant and Manager accounts if absent)
-  3. `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log --no-server-header` (structured JSON request logs are emitted by FastAPI's ASGI middleware while skipping `/api/health` noise and hiding the server banner)
-  Azure Container Apps startup/liveness probes check `/api/health` (`SELECT 1` on PostgreSQL + read-only Blob container verification via `get_container_properties()`) before shifting traffic to a new revision.
-* **HTTPS Cookies, Security Headers & Unbuffered SSE:** Production sets `COOKIE_SECURE=true` and `MOCK_AI=false`. Next.js sets strict response security headers (`Strict-Transport-Security`, `Content-Security-Policy` with `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`), disables `X-Powered-By`, and applies `Cache-Control: no-store` to proxied `/api/*` responses carrying candidate or user data. Live batch updates stream through Azure's Envoy ingress and Next.js's dedicated SSE Route Handler (`/api/positions/[id]/events`) with `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, and 15-second `: ping` heartbeats to prevent proxy buffering or idle disconnects.
+  3. Conditional local Azurite container bootstrap (`ensure_container_exists`) when `AZURE_STORAGE_CONNECTION_STRING` is non-empty (e.g., `compose.prod.yaml`; skipped in Azure, where Bicep pre-provisions `fabrikam-files` and Backend authenticates via UAMI)
+  4. `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log --no-server-header` (structured JSON request logs are emitted by FastAPI's ASGI middleware while skipping `/api/health` noise and hiding the server banner)
+  Azure Container Apps Startup and Liveness probes on the Backend check `/api/health` (`SELECT 1` on PostgreSQL + read-only Blob container verification via `get_container_properties()`) before shifting traffic to a new revision.
+* **HTTPS Cookies, Security Headers & Unbuffered SSE:** Production sets `COOKIE_SECURE=true` and `MOCK_AI=false`. Next.js sets strict response security headers (`Strict-Transport-Security`, `Content-Security-Policy` with `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`), disables `X-Powered-By`, and applies `Cache-Control: no-store` to proxied `/api/*` responses (including error responses on the SSE route handler). Live batch updates stream through Azure's Envoy ingress and Next.js's dedicated SSE Route Handler (`/api/positions/[id]/events`) with `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, and 15-second `: ping` heartbeats to prevent proxy buffering or idle disconnects.
 * **Local Packaging Verification (`compose.prod.yaml`):** An optional Compose override (`docker compose -f compose.yaml -f compose.prod.yaml up --build`) validates both production Dockerfiles, `entrypoint.sh` migrations/seeding, and Next.js → FastAPI unbuffered SSE proxying locally before pushing images to ACR.
 
 ---
@@ -137,12 +138,12 @@ Releases are automated via `.github/workflows/ci-cd.yml` using passwordless **Gi
 ```mermaid
 flowchart LR
     Push["git push / PR"] --> CI_BE["Backend CI<br/>uv run ruff check<br/>uv run pytest (MOCK_AI=true)"]
-    Push --> CI_FE["Frontend CI<br/>npm test<br/>npm run build"]
+    Push --> CI_FE["Frontend CI<br/>npm test · npm run lint<br/>npm run build"]
 
     CI_BE --> Gate{"All CI Checks Pass<br/>& Branch == main?"}
     CI_FE --> Gate
 
-    Gate -- "No / Docs Only" --> Stop["Skip Deploy"]
+    Gate -- "No / No App Code Changed" --> Stop["Skip Deploy"]
     Gate -- "Yes (Code Changed)" --> OIDC["Passwordless OIDC Login<br/>(GitHub → Azure Entra ID)"]
     OIDC --> Build["Build & Push Changed Image(s)<br/>Tagged :&lt;github.sha&gt; to ACR"]
     Build --> Update["az containerapp update<br/>(Backend and/or Frontend)"]
@@ -151,7 +152,7 @@ flowchart LR
 ```
 
 * **Zero-Token CI Gate:** Every PR and push to `main` runs `uv run ruff check`, `uv run pytest` (with a PostgreSQL 16 service container so concurrency tests also execute), `npm test`, `npm run lint`, and `npm run build` with `MOCK_AI=true` (real `pymupdf` and `python-docx` on synthetic in-memory PDFs; zero Azure OpenAI tokens consumed).
-* **Path-Filtered CD:** Documentation-only changes (`docs/**`, `README.md`) skip Docker builds and deployments. Changes to `backend/**` or `frontend/**` rebuild and update only the affected Container App.
+* **Path-Filtered CD:** Only changes under `backend/**` or `frontend/**` trigger Docker builds and deployments (rebuilding and updating only the affected Container App); docs-only (`docs/**`, `README.md`), IaC, or workflow-only commits skip image builds and deploys.
 * **Immutable SHA Tags & Rollback:** Images are tagged with `${{ github.sha }}` for exact commit traceability. Azure Container Apps boots the new revision, verifies `/api/health`, and shifts traffic automatically; the CD workflow confirms `latestReadyRevisionName` matches `${{ github.sha }}` before running the public `GET /api/health` check. If a logic issue appears after rollout, rolling back is a single revision activation in Azure or `git revert` on `main`.
 * **Production Release-Window Evolution:** Once live consultants are onboarded, switching the CD trigger from `push: main` to release tags (`v*` / `hotfix-*`) deployed during low-activity hours prevents Backend container swaps from interrupting active in-memory CV batches.
 
@@ -183,7 +184,7 @@ az postgres flexible-server list-skus --location "$LOCATION" \
 Create the Resource Group and run a clean two-pass idempotent Bicep deployment:
 1. **Pass 1 (`deployContainerApps=false`):** Provisions ACR, both UAMIs + RBAC role assignments (giving Azure RBAC propagation a head start), Key Vault + secrets, PostgreSQL 16, private Blob Storage (`fabrikam-files`), Log Analytics + Application Insights, and the Container Apps Environment (`WorkloadProfiles`).
 2. **Build & push initial images** via `az acr login` + local `docker build --platform linux/amd64` + `docker push` (works on all Azure subscriptions, including Student/Free subscriptions where remote ACR Tasks / `az acr build` is restricted).
-3. **Pass 2 (`deployContainerApps=true`):** Provisions the Backend (internal) and Frontend (external) Container Apps wired to the freshly pushed images and `/api/health` probes.
+3. **Pass 2 (`deployContainerApps=true`):** Provisions the Backend (internal, with `/api/health` Startup/Liveness probes) and Frontend (external, port `3000`) Container Apps wired to the freshly pushed images.
 
 ```bash
 az group create --name "$RG" --location "$LOCATION"

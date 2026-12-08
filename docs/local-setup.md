@@ -9,14 +9,22 @@ Day-2 reference for running, configuring, and resetting the **Fabrikam Candidate
 ```bash
 cp .env.example .env
 cp frontend/.env.local.example frontend/.env.local
+
+# First-time setup (install deps, start services, apply migrations, seed accounts)
+(cd backend && uv sync)
+(cd frontend && npm ci)
+docker compose up -d
+(cd backend && uv run alembic upgrade head && uv run python -m app.services.seed)
+
+# Daily dev loop
 ./dev.sh
 ```
 
-`./dev.sh` starts local stateful services (`docker compose up -d`), regenerates frontend API types from FastAPI's OpenAPI schema, and runs both servers together (`Ctrl+C` stops both):
+`./dev.sh` starts local stateful services (`docker compose up -d`), regenerates frontend API types from FastAPI's OpenAPI schema, and runs both servers together (`Ctrl+C` stops both; assumes dependencies are installed and migrations have been applied on a fresh database):
 
 - **Frontend (Next.js):** `http://localhost:3000`
 - **Backend (FastAPI):** `http://localhost:8000`
-- **Health check:** `http://localhost:8000/api/health` (and proxied at `http://localhost:3000/api/health`) — verifies PostgreSQL (`SELECT 1`) and ensures the Azurite blob container exists.
+- **Health check:** `http://localhost:8000/api/health` (and proxied at `http://localhost:3000/api/health`) — performs read-only checks against PostgreSQL (`SELECT 1`) and the Blob Storage container (`get_container_properties()`). On a brand-new local Azurite volume, the `fabrikam-files` container is created automatically on first blob upload (or via `backend/entrypoint.sh` when using `compose.prod.yaml`); until then `/api/health` returns `503` with `blob: "error"`.
 
 ## 2. Local Stateful Services (`compose.yaml`)
 
@@ -34,7 +42,7 @@ cp frontend/.env.local.example frontend/.env.local
 
 Environment behavior is strictly env-var driven—no `if dev:` branches in business logic:
 
-- **Root `.env` (gitignored, template in `.env.example`):** Single source of truth for Docker Compose and FastAPI (`pydantic-settings` fails fast on missing values).
+- **Root `.env` (gitignored, template in `.env.example`):** Configuration file read by FastAPI (`pydantic-settings` fails fast on missing `DATABASE_URL`, `SESSION_SECRET`, and active AI credentials when `MOCK_AI=false`; Blob Storage credentials are validated on first storage access). `compose.yaml` uses matching local Postgres defaults (`fabrikam` / `fabrikam_dev` / `fabrikam`, with optional `POSTGRES_PORT` override); `BACKEND_URL` in `.env.example` is only consumed by Next.js via `frontend/.env.local` or container env.
 - **`frontend/.env.local` (gitignored, template in `frontend/.env.local.example`):** Single line `BACKEND_URL=http://localhost:8000` (server-side only; never `NEXT_PUBLIC_`).
 
 | Variable | Local Default | Azure Production | Purpose |
@@ -77,5 +85,5 @@ Root `.gitignore` blocks `.env`, `.env.local`, and all `*.pdf` / `*.docx` files 
   - *PostgreSQL concurrency integration tests (`tests/test_postgres_concurrency.py`):* Run against the local Compose PostgreSQL instance (`DATABASE_URL`) inside an isolated ephemeral schema dropped on teardown (auto-skipping if Postgres is unreachable), verifying `VARCHAR(255)` constraints, the partial unique `uq_templates_single_active` index, and multi-session `READ COMMITTED` races across regeneration, CV replacement, and Manager deletion.
 - **Frontend (`cd frontend && npm test`):** Uses `vitest`, `@vitejs/plugin-react`, `jsdom`, `@testing-library/react`, and `@testing-library/jest-dom`.
   - *Behavioral runtime tests only:* High-signal user-facing logic—runtime warnings/indicators, live status transitions, SSE initial-open/reconnect reconciliation, `401`/backoff and proxy `503` handling, retry/override state handling, and role-based UI gating.
-- **Build & lint gates:** `cd frontend && npm run build` (strict TypeScript typecheck + ESLint) and `cd backend && uv run ruff check`.
+- **Build & lint gates:** `cd frontend && npm run lint` (ESLint), `cd frontend && npm run build` (strict TypeScript typecheck + standalone production build), and `cd backend && uv run ruff check`.
 - **Out of scope:** Browser E2E automation (Playwright/Cypress), accessibility automation (`axe`), and brittle CSS/layout/component-internal assertions.

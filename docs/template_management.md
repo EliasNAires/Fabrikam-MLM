@@ -31,14 +31,16 @@ sequenceDiagram
         AI-->>API: Suggested key matches or null
     end
     API->>API: Store {docx_bytes, schema, expires_at} in RAM (draft_id)
-    API-->>UI: 200 OK (draft_id + grouped schema + match_source tags)
+    API-->>UI: 200 OK (draft_id + fields/instructions + match_kind tags)
 
     Note over M,UI: beforeunload guard active · Zero DB/Blob writes yet
 
-    alt Manager Cancels or Draft Expires (30m TTL)
+    alt Manager Cancels
         M->>UI: Click Cancel
         UI->>API: DELETE /api/templates/drafts/{draft_id}
         API->>API: Evict draft_id from RAM
+    else Draft Expires (30m TTL)
+        API->>API: Evict draft_id on TTL expiry (Confirm returns 404/410)
     else Manager Confirms
         M->>UI: Review, dismiss false positives, toggle rules, click Confirm
         UI->>API: POST /api/templates/drafts/{draft_id}/confirm
@@ -58,7 +60,7 @@ The backend uses `python-docx` as a DOM-like XML walker (no Jinja2/templating sy
 
 ### 2.1 Four Word Fill Patterns
 
-| Pattern | Example in `.docx` | Extracted `label` | Renderer Fill Target (Task 6) |
+| Pattern | Example in `.docx` | Extracted `label` | Renderer Fill Target |
 | :--- | :--- | :--- | :--- |
 | **Whole-line placeholder** | `p3: "Anna Lindqvist"` or `"Candidate Name"` | `Candidate Name` | Replace entire paragraph text in first run (preserving style). |
 | **Label + value on one line** | `p12: "Name:\t"` or `"Prepared by: consultant@fabrikam.com"` | `Name` / `Prepared by` | Keep label prefix intact; write value after tab or colon. |
@@ -92,10 +94,10 @@ Each field in `TEMPLATE.schema` carries a permanent internal **`key`** (e.g., `f
 ```mermaid
 flowchart LR
     A[Parsed Draft Fields] --> B[Pass 1: Deterministic Exact Match<br/>normalized label vs Active template]
-    B -- Matched --> C[Reuse Active key + inherit rule<br/>match_source: exact]
+    B -- Matched --> C[Reuse Active key + inherit rule<br/>match_kind: same_label]
     B -- Unmatched --> D[Pass 2: AI Semantic Match<br/>unmatched draft vs unclaimed Active]
-    D -- Semantic match<br/>e.g. Family status -> Marital status --> E[Reuse Active key + inherit rule<br/>match_source: ai_suggested]
-    D -- None --> F[Generate new slug key + smart default<br/>match_source: new]
+    D -- Semantic match<br/>e.g. Family status -> Marital status --> E[Reuse Active key + inherit rule<br/>match_kind: suggested]
+    D -- None --> F[Generate new slug key + smart default<br/>match_kind: new]
     C --> G[Manager Review & Confirm UI]
     E --> G
     F --> G
@@ -121,7 +123,7 @@ flowchart LR
 
 ## 5. Atomic Version Switching & Role Boundaries
 
-* **Role enforcement:** Every template mutation route (`upload`, `confirm`, `cancel`, `reactivate`) enforces `require_manager` via FastAPI `Depends`, returning `403 Forbidden` for Consultants. Read-only template metadata remains accessible to authenticated users.
+* **Role enforcement:** Every template mutation route (`upload`, `confirm`, `cancel`, `reactivate`) enforces `require_manager` via FastAPI `Depends`, returning `403 Forbidden` for Consultants. Read-only template metadata (`GET /api/templates`) remains accessible via API to authenticated users, while the `/templates` UI page restricts access to Managers.
 * **Single Active guarantee:** Both **Confirm** and **Reactivate** run in a single PostgreSQL transaction that demotes the current `active` row to `archived` before inserting or promoting the new `active` row, backed by a partial unique index (`WHERE status = 'active'`).
 * **Immutability & D2:** Templates are never deleted (preserving `REPORT.template_id` references and instant rollback). Switching versions never mutates existing reports; new uploads and manual regenerations use the currently Active version.
 
@@ -129,6 +131,6 @@ flowchart LR
 
 ## 6. Three-Track Verification Strategy
 
-1. **Track 1 — Automated Tests (`MOCK_AI=true`):** Deterministic mock parser behind the AI provider boundary (also enforced in API test fixtures regardless of local `.env`) so `uv run pytest`, `npm test`, and `npm run build` run real `python-docx` validation and outline extraction while testing multi-anchor grouping, draft lifecycle, Dismiss, locks, atomic switching, and `403` role boundaries with zero network calls.
-2. **Track 2 — Pre-Task 6 Live Sanity Check (`MOCK_AI=false`):** Executed via `AI_PROFILE=personal` (mirroring the provisioned `gpt-5.1-2025-11-13` snapshot to protect the 10k TPM quota) or `AI_PROFILE=azure` against Fabrikam's template versions plus unseen repeated-field templates, verifying cover/header and field `targets[]` anchors, `Marital status` → `Family status` matching, `contact`/`manual` locks, `date_format`, multi-anchor grouping, and instruction stripping.
+1. **Track 1 — Automated Tests (`MOCK_AI=true`):** Deterministic mock parser behind the AI provider boundary (also enforced in API test fixtures regardless of local `.env`) so `uv run pytest`, `uv run ruff check`, `npm test`, `npm run lint`, and `npm run build` run real `python-docx` validation and outline extraction while testing multi-anchor grouping, draft lifecycle, Dismiss, locks, atomic switching, and `403` role boundaries with zero network calls.
+2. **Track 2 — Live Sanity Check (`MOCK_AI=false`):** Executed via `AI_PROFILE=personal` (mirroring the provisioned `gpt-5.1-2025-11-13` snapshot to protect the 10k TPM quota) or `AI_PROFILE=azure` against Fabrikam's template versions plus unseen repeated-field templates, verifying cover/header and field `targets[]` anchors, `Marital status` → `Family status` matching, `contact`/`manual` locks, `date_format`, multi-anchor grouping, and instruction stripping.
 3. **Track 3 — Post-Deploy Calibration & Precision Benchmark:** Evaluate parser precision/recall against synthetic unseen `.docx` templates (varied layouts, renamed labels, ambiguous boilerplate vs. instructions) to tune prompts and confidence cut-offs.

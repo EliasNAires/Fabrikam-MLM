@@ -2,7 +2,7 @@
 
 Internal web application for **Fabrikam Executive Search** that converts batches of candidate CVs (PDF) into formatted Word (`.docx`) candidate reports using Fabrikam's own Word templates—while allowing Managers to upload, review, and version templates without developer involvement.
 
-> **Project Status:** Architecture and specs are locked (Batch 1 clarifications D1–D5 incorporated). Local dev scaffolding, authentication/role separation, Position management, Template Management & Versioning, the full CV Extraction & `.docx` Report Rendering pipeline, finishing workflows (authenticated `.docx`/`.zip` downloads, rollback-aware regeneration, validated CV replacement, duplicate-candidate indicators, and Manager cascading deletions), and reliability/SSE/concurrency hardening are implemented and verified (Track 1 automated tests + PostgreSQL multi-session concurrency suite + Track 2 live `/responses` check); Track 3 calibration and Azure deployment are next.
+> **Project Status:** Architecture and specs are locked (Batch 1 clarifications D1–D5 incorporated). Local dev scaffolding, authentication/role separation, Position management, Template Management & Versioning, the full CV Extraction & `.docx` Report Rendering pipeline, finishing workflows (authenticated `.docx`/`.zip` downloads, rollback-aware regeneration, validated CV replacement, duplicate-candidate indicators, and Manager cascading deletions), reliability/SSE/concurrency hardening, Azure Bicep IaC, Docker packaging, security headers, and GitHub Actions OIDC CI/CD are implemented and deployed (Track 1 automated tests + PostgreSQL multi-session concurrency suite + Track 2 live `/responses` check verified); Track 3 calibration and unseen-template benchmarking remain.
 
 ## 1. Overview (What This System Does)
 
@@ -44,7 +44,7 @@ All authenticated users share read visibility across Positions so consultants ca
 * **Dual Storage (Relational DB + Blob Storage):** Structured state, metadata, template schemas, and extracted data are stored in PostgreSQL, while binary artifacts (uploaded CV PDFs, template `.docx` files, and generated report `.docx` files) are stored in Azure Blob Storage. Persisting original CVs enables on-demand report regeneration when a new template adds fields; persisting generated reports enables instant individual and batch ZIP downloads.
 * **Text-First PDF Extraction (with Vision Fallback):** Extract raw text and PDF metadata first rather than defaulting to base64 page images, keeping token consumption low and latency fast under the 10,000 TPM Azure OpenAI limit. Vision (`input_image`) is reserved strictly as a fallback when a PDF is scanned/image-only and yields near-empty text.
 * **Two-Call CV Pipeline (`Classify` → `Extract`):** Uses the provisioned `/responses` API with Structured Outputs (`"store": false`) — probing `/openai/v1/decisions` on the provisioned Azure deployment returned `400 ("The requested operation is unsupported.")`, so all AI calls standardize on `/responses`. Each CV runs two focused calls: **Call 1 (Classify)** checks `is_cv` and prose-only `is_english` using only the first ~2,000 characters (or Page 1 only for scanned PDFs, `max_output_tokens=150`, or `500` for reasoning models) so non-CVs never burn extraction or multi-page Vision tokens; **Call 2 (Extract)** extracts dynamically against `TEMPLATE.schema` plus `full_name`, `current_role`, and `current_company` (`max_output_tokens=2500`).
-* **Live Processing Experience as a Centerpiece:** Batch progress is where consultants spend their waiting time, so status changes are pushed live (Server-Sent Events with 15s `: ping` heartbeats, bounded per-user job replay + `sync` framing, initial-open and reconnect `GET /api/positions/{id}` reconciliation, `401`/backoff recovery, and heartbeat session-expiry checks) and rendered as a signature three-step stage line (*Checking → Reading CV → Building report*) across both uploads and bulk `Regenerate all`. Progress only completes on real events (ETA appears only once stage timings are measured), and files waiting for AI capacity show `Waiting for AI capacity` and resume their active stage once capacity frees up (D15).
+* **Live Processing Experience as a Centerpiece:** Batch progress is where consultants spend their waiting time, so status changes are pushed live (Server-Sent Events with 15s `: ping` heartbeats, bounded per-user job replay + `sync` framing, initial-open and reconnect `GET /api/positions/{id}` reconciliation, `401`/backoff recovery, and heartbeat session-expiry checks) and rendered as a signature three-step stage line (*Checking → Reading CV → Building report*) across both uploads and bulk `Regenerate all`. Progress only advances on real events (no fabricated progress or early completion; ETA calibration is deferred to Track 3), and files waiting for AI capacity show `Waiting for AI capacity` and resume their active stage once capacity frees up (D15).
 * **Document Pipeline (`pymupdf` + `python-docx`):** `pymupdf` performs pre-AI file checks (`%PDF-`, 10 MB, readable/unencrypted), fast text-first PDF extraction (`>= 100` chars), and 150 DPI PNG Vision fallback capped at 5 pages for scanned PDFs. `python-docx` walks each uploaded `.docx` into a numbered XML outline that Azure OpenAI maps into `TEMPLATE.schema` across four Word fill patterns, multi-anchor `targets[]`, and five element buckets. At render time, `python-docx` pre-resolves XML pointers up front, executes clones and deletions in reverse document order (cloning before deleting on overlapping instruction/prototype anchors), edits text runs in place (including run-split inline replacements), strips generator instructions, applies template-scoped bolding and `date_format` fallback (`%-d %B %Y`), and enforces missing-field rules and locks deterministically with zero LLM calls (D17; see [`docs/template_management.md`](docs/template_management.md) and [`docs/cv-to-reports.md`](docs/cv-to-reports.md)).
 * **Backend (`FastAPI` + `SQLAlchemy 2.0` + `asyncpg`):** Async Python API on Uvicorn with SQLAlchemy 2.0 (`asyncpg`) and Alembic async migrations. CPU-bound PDF and `.docx` work runs in worker threads (`asyncio.to_thread`). Batch concurrency uses a fixed-size `asyncio.Queue` worker pool with startup recovery of stuck busy reports (`lifespan` resets interrupted `queued`/`validating`/`extracting`/`generating` rows to `failed` before starting workers), batch-level active-template snapshotting, an in-memory 60-second sliding-window token bucket (`OPENAI_TPM_LIMIT`, reserving `est_input + max_output_tokens` up front and reconciling with `usage.total_tokens`), a 3-try `429` retry loop (`AsyncOpenAI(max_retries=0)`, honoring `Retry-After` / `retry-after-ms`), atomic conditional-`UPDATE` concurrent regeneration guards, commit-on-success Blob→DB write ordering (with PII-free `report.docx` blob paths and post-commit cleanup isolation), prefix-based Manager deletions with 3-attempt transient blob retries, RFC 5987 / cross-platform sanitized `.docx` & deduplicated `.zip` exports, a single per-Position SSE stream (with bounded job replay, `sync` framing, and stateless heartbeat session validation), and an owner-scoped in-memory template draft store (30-minute TTL).
 * **Frontend (`Next.js` + `Tailwind CSS` + `shadcn/ui`):** Next.js (App Router, TypeScript) serves a light-mode UI built on Tailwind v4 design tokens (single navy accent `#1e3a5f`, WCAG AA contrast, Inter, `lucide-react`) with a right-hand candidate detail sheet, `beforeunload` leave guards for unsaved session states, and resilient native `EventSource` SSE updates (`401` session-expiry detection, exponential-backoff reconnect, and unreplayed-upload recovery via `Lost connection — Retry`). It also acts as a thin Backend-for-Frontend proxy (`/api/*` → FastAPI, with the unbuffered SSE Route Handler returning `503` if FastAPI is unreachable) on a single domain without CORS complexity.
@@ -59,16 +59,16 @@ flowchart TD
     A[Consultant creates Position<br/>Job Title + Hiring Company] --> B[Upload batch of PDF CVs]
     B --> C[Queue jobs & extract PDF text/metadata<br/>Vision fallback if scanned]
     C --> D{Valid CV &<br/>in English?}
-    D -- No --> E[Show as 'Not a CV' or 'Non-English'<br/>in post-batch summary - not saved]
+    D -- No --> E[Show as 'Not a CV' or 'Not in English'<br/>in post-batch summary - not saved]
     E -. Process anyway .-> F
     D -- Yes --> F[Extract fields per Active Template]
-    F --> G{Deterministic name match<br/>within same Position?}
-    G -- Yes --> H[Attach non-blocking<br/>Possible duplicate badge]
-    G -- No --> I[Render .docx report]
-    H --> I
+    F --> I[Render .docx report]
     I --> J[Apply missing-field rules & locks,<br/>remove empty sections, auto-fill Cover metadata]
     J --> K[Save Candidate & Report<br/>Status: Ready<br/>List blank fields if any]
-    K --> M[Download individual .docx<br/>or Batch .zip]
+    K --> G{Deterministic name match<br/>on Position view?}
+    G -- Yes --> H[Show non-blocking<br/>Possible duplicate badge on demand]
+    G -- No --> M[Download individual .docx<br/>or Batch .zip]
+    H --> M
     M --> N[Consultant adds comments & final edits<br/>in Microsoft Word]
     K -. Update CV / Regenerate .-> C
 ```
@@ -96,22 +96,19 @@ flowchart TD
 ```mermaid
 stateDiagram-v2
     [*] --> Queued: CV uploaded
-    Queued --> Processing: Worker starts
-
-    state Processing {
-        direction LR
-        [*] --> Validating: Check CV & language
-        Validating --> Extracting: Valid English CV
-        Extracting --> Generating: Fields extracted
-        Generating --> [*]
-    }
-
-    Validating --> Flagged: Not a CV / Non-English
-    Processing --> Ready: .docx saved
-    Processing --> Failed: Parse, AI, or render error
+    Queued --> Validating: New upload / Updated CV
+    Queued --> Extracting: Regenerate / Process anyway
+    Validating --> Extracting: Valid English CV
+    Validating --> Flagged: Not a CV / Not in English (new upload)
+    Validating --> Failed: Rejected CV replacement (prior report kept)
+    Extracting --> Generating: Fields extracted
+    Generating --> Ready: .docx saved
+    Validating --> Failed: Parse or AI error
+    Extracting --> Failed: AI error
+    Generating --> Failed: Render or storage error
 
     Ready --> Queued: Updated CV / Regenerate
-    Failed --> Queued: Retry (resend file)
+    Failed --> Queued: Retry (resend upload or retry regen)
     Flagged --> Queued: Process anyway
     Flagged --> [*]
 ```
@@ -146,14 +143,14 @@ stateDiagram-v2
 | :--- | :--- | :--- | :--- |
 | **D6** | **Updating an existing candidate's CV** (e.g., newer CV with changed role, phone, or family status) | Treat the newly uploaded CV as the sole source of truth (full replacement, no field-level merging with prior data). | Re-extract cleanly from the latest uploaded PDF on candidate update so stale personal details never leak into regenerated reports. |
 | **D7** | **Processing status granularity & incomplete reports** | Expose explicit per-report statuses (`Queued`, `Validating`, `Extracting`, `Generating`, `Ready`, `Flagged (Not a CV / Non-English)`, `Failed`) mapped to plain UI labels (*Checking*, *Reading CV*, *Building report*, *Not a CV*, *Not in English*, *Couldn't read*), and surface any blank fields on ready reports. For new uploads, in-progress, `Flagged`, and `Failed` states live only in the uploader's session. | Track structured job states, record `blank_fields[]` (including missing contact details) to drive the `N blank field(s)` indicator and candidate detail sheet, and keep the post-batch decision panel open until every flagged/failed file is decided. |
-| **D8** | **Batch report downloads** | Support both individual `.docx` downloads and a single "Download All (.zip)" action per position. | Provide an authenticated endpoint to stream a ZIP archive of all `Ready` reports for a position. |
+| **D8** | **Batch report downloads** | Support both individual `.docx` downloads and a single "Download all (.zip)" action per position. | Provide an authenticated endpoint to stream a ZIP archive of all `Ready` reports for a position. |
 | **D9** | **Candidate scoping (per-position vs. global pool)** | Scope candidates strictly to a single Position (`Position 1 → N Candidates`). | Prevents consultants from causing side effects on positions they aren't working on, keeps deletion boundaries clean, and matches the brief's rule that each uploaded CV creates a new candidate. |
 | **D10** | **Duplicate-candidate detection** | Detect potential duplicates using deterministic/mechanical rules (e.g., matching name/surname within the same position post-extraction) rather than AI matching, and surface a non-blocking warning so the consultant decides. | Avoids unnecessary LLM token cost and false auto-merges; keeps candidate creation explicit while showing a `Possible duplicate` badge with a tooltip listing matching candidates (`duplicate_of[]`, computed on demand). |
 | **D11** | **Manager missing-field configuration UX** | Place the firm-wide missing-field configuration inside the Template **Review & Confirm** phase as per-field (`Keep blank` / `Remove line`) and section-level (`Keep section` / `Remove section`) toggles, pre-filled with smart defaults. Contact fields and hand-filled slots are shown as locked (`Always kept`). Detected fields, manual slots, and generator instructions are grouped separately, and Managers can **Dismiss** false positives (with **Undo** before Confirm). | Gives Managers a single, developer-free place to govern firm-wide field importance and reject parser false positives (omitted from `TEMPLATE.schema` and left as untouched boilerplate) while visually highlighting AI-suggested field matches. Confirm stays disabled if zero fields remain. |
 | **D12** | **Non-English CVs** | Actively detect and flag non-English documents rather than silently attempting extraction. | Run a language check alongside the CV-classification gate and surface an explicit `Flagged (Non-English)` status so consultants can discard or override false positives. |
 | **D13** | **Recognizing the same field across template versions** (so missing-field defaults carry over) | Match each new field to the Active version's fields in two passes: Pass 1 deterministic exact normalized-label match (skipping Pass 2 if 100% matched or on bootstrap with no Active template), then Pass 2 AI semantic suggestion for remaining unmatched fields vs. unclaimed Active fields. The Manager checks and corrects matches on Review & Confirm. | Each field has a permanent internal `key` (unique 1:1 per schema); matched fields reuse that `key` and inherit their missing-field policy automatically across versions and rollbacks while preserving the new template's visible label. |
 | **D14** | **When a Candidate is created** | Create the Candidate and its Report together, only when the report is generated successfully. Flagged and failed uploads are not saved. | The stored PDF is kept only for successful candidates (used for regeneration); `Process anyway` and `Retry` resend the file from the browser. |
-| **D15** | **Live processing experience** (batch progress is the centerpiece of the consultant's workflow) | The live status screen must impress when speed allows and never look broken in the worst case. Status changes are pushed live across a consistent stage line (*Checking → Reading CV → Building report*) for both uploads and bulk `Regenerate all`; real events advance stages, measured averages animate within a stage without finishing early (ETA shown only once measured), and queued files show `Waiting for AI capacity`. | Server-Sent Events from the backend; per-stage timings measured on sample CVs to drive the animation and ETA. |
+| **D15** | **Live processing experience** (batch progress is the centerpiece of the consultant's workflow) | The live status screen must impress when speed allows and never look broken in the worst case. Status changes are pushed live across a consistent stage line (*Checking → Reading CV → Building report*) for both uploads and bulk `Regenerate all`; progress advances strictly on real events (no fabricated percentages; ETA calibration is planned for Track 3), and queued files show `Waiting for AI capacity`. | Server-Sent Events from the backend drive stage indicators and batch completion bars; per-stage timing calibration for optional ETA estimates is tracked in Track 3. |
 | **D16** | **Processing within the 10,000 TPM limit** | Run a single backend instance that keeps the job list, live statuses, and unconfirmed template drafts (30-minute TTL) in memory, processes several CVs at once, and paces AI calls by tokens used in the last minute (steady progress instead of bursts). On a 429, wait the suggested time and retry; mark `Failed` after 3 tries. | No separate queue or draft cache service; the instance count is fixed at one; the token limit is a configuration setting, so the same code runs faster on a larger quota. |
 | **D17** | **`.docx` template engine for unseen human-written templates** | Use `python-docx` as a DOM-like XML walker/editor guided by an AI-generated anchor map (`TEMPLATE.schema`) covering four Word fill patterns, multi-anchor `targets[]` for repeated fields, and five element buckets, rather than injecting templating syntax (`docxtpl`/Jinja2) into the Word file. | Preserves Fabrikam's exact formatting automatically by cloning the template's own XML nodes, handles arbitrary unseen layouts, repeated field placements, and nested lists, strips generator instruction paragraphs, and keeps `.docx` rendering deterministic with zero LLM calls. |
 | **D18** | **Container topology & API exposure** | Deploy as two Azure Container Apps in one Environment, both fixed at `minReplicas = maxReplicas = 1`: Next.js with external HTTPS ingress proxying `/api/*`, and FastAPI with internal-only ingress. | Provides a single public HTTPS entry point, eliminates CORS configuration and frontend cold starts during live demos, keeps Backend in-memory state intact (D16), and ensures the backend (holding the Azure OpenAI key) is never directly reachable from the internet. |
@@ -166,9 +163,9 @@ stateDiagram-v2
 
 * **Hosting & Infrastructure:** Provisioned idempotently via Bicep (`infra/main.bicep`) in a single Azure Resource Group: Azure Container Registry (`Basic`, `adminUserEnabled: false`), Azure Container Apps Environment (`Workload Profiles · Consumption`; Next.js external HTTPS ingress and FastAPI internal-only ingress, both fixed at `1:1` replicas), Azure Database for PostgreSQL Flexible Server (`Standard_B1ms`, TLS enforced), private Azure Blob Storage (`fabrikam-files`), RBAC-enabled Azure Key Vault, and Log Analytics / Application Insights.
 * **Authentication & Role Separation:** App-managed login with seeded Consultant and Manager accounts (non-default `SEED_DEFAULT_PASSWORD` from Key Vault), bcrypt password hashing, signed `HttpOnly; Secure` session cookies (`COOKIE_SECURE=true`), and per-route role enforcement via FastAPI `Depends` (`get_current_user`, `require_manager`). Designed for a clean swap to Container Apps Built-in Entra ID Auth in production.
-* **Secrets Management:** User-Assigned Managed Identities grant passwordless ACR image pulls (`AcrPull`) and Backend Blob Storage access (`Storage Blob Data Contributor`), while pulling `AZURE_OPENAI_API_KEY`, `DATABASE_URL`, `SESSION_SECRET`, and `SEED_DEFAULT_PASSWORD` from Azure Key Vault via secret references (`Key Vault Secrets User`). Frontend holds zero secrets (`BACKEND_URL` only).
+* **Secrets Management:** User-Assigned Managed Identities grant passwordless ACR image pulls (`AcrPull`) and Backend Blob Storage access (`Storage Blob Data Contributor`), while pulling `AZURE_OPENAI_API_KEY`, `DATABASE_URL`, `SESSION_SECRET`, and `SEED_DEFAULT_PASSWORD` from Azure Key Vault via secret references (`Key Vault Secrets User`). Frontend holds zero secrets (runtime env: `BACKEND_URL`, plus standard `HOSTNAME`/`PORT`).
 * **Cost Considerations:** Estimated steady-state run rate is **~$38–$54/month** (ACR Basic ~$5, Container Apps 1:1 FE/BE ~$17–$25, PostgreSQL `B1ms` ~$15–$20, Blob/Key Vault/Log Analytics free tier ~$1–$4), fitting comfortably within a $100 Azure credit. The provisioned Azure OpenAI endpoint is external.
-* **How a Change Is Released:** Automated via GitHub Actions (`.github/workflows/ci-cd.yml`). Stage 1 (`ci`) runs `uv run ruff check`, `uv run pytest` (backed by a PostgreSQL 16 CI service), `npm test`, `npm run lint`, and `npm run build` with `MOCK_AI=true` (zero AI tokens) on all PRs and pushes to `main`. Stage 2 (`deploy`, `main` only, path-filtered to skip docs-only commits) authenticates passwordlessly to Azure via **OIDC Federated Credentials**, builds and pushes immutable `:<github.sha>` images to ACR, updates the affected Container App(s) via `az containerapp update`, and verifies both the ready revision image SHA and `/api/health` (`200 OK`) after `entrypoint.sh` runs idempotent Alembic migrations and seeding.
+* **How a Change Is Released:** Automated via GitHub Actions (`.github/workflows/ci-cd.yml`). Stage 1 (`backend-ci` and `frontend-ci`) runs `uv run ruff check`, `uv run pytest` (backed by a PostgreSQL 16 CI service), `npm test`, `npm run lint`, and `npm run build` with `MOCK_AI=true` (zero AI tokens) on all PRs and pushes to `main`. Stage 2 (`deploy`, `main` only, path-filtered to deploy only when `backend/**` or `frontend/**` change) authenticates passwordlessly to Azure via **OIDC Federated Credentials**, builds and pushes immutable `:<github.sha>` images to ACR, updates the affected Container App(s) via `az containerapp update`, and verifies both the ready revision image SHA and `/api/health` (`200 OK`) after `entrypoint.sh` runs idempotent Alembic migrations and seeding.
 
 ## 6. Local Setup
 
@@ -177,6 +174,13 @@ stateDiagram-v2
 ```bash
 cp .env.example .env
 cp frontend/.env.local.example frontend/.env.local
+
+# First-time setup (install deps, start Postgres/Azurite, migrate & seed DB)
+(cd backend && uv sync) && (cd frontend && npm ci)
+docker compose up -d
+(cd backend && uv run alembic upgrade head && uv run python -m app.services.seed)
+
+# Start local dev servers
 ./dev.sh
 ```
 
