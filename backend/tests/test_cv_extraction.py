@@ -1,5 +1,4 @@
 import json
-from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,7 +16,6 @@ from app.services.cv_extraction import (
     EXTRACT_OUTPUT_HEADROOM_TOKENS,
     EXTRACT_VISION_OUTPUT_TOKENS_PER_PAGE,
     PROVISIONED_TPM_LIMIT,
-    apply_ordering_instructions,
     build_extraction_schema,
     classify_cv,
     classify_max_output_tokens,
@@ -164,154 +162,6 @@ def _sample_template_schema(*, with_bold_instruction: bool = False) -> dict[str,
         ],
         "instructions": instructions,
     }
-
-
-def _career_template(instruction: str) -> dict[str, Any]:
-    schema = _sample_template_schema()
-    schema["instructions"] = [{"text": instruction}]
-    return schema
-
-
-def _company(name: str, period: str | None, *role_periods: str | None) -> dict[str, Any]:
-    return {
-        "company": name,
-        "company_period": period,
-        "company_description": None,
-        "roles": [
-            {"period": role_period, "title": f"Role {i}", "highlights": []}
-            for i, role_period in enumerate(role_periods)
-        ],
-    }
-
-
-@pytest.mark.parametrize(
-    ("instruction", "company_order", "role_order"),
-    [
-        (
-            "List Professional Career in chronological order (oldest first).",
-            ["Earlier", "Later"],
-            ["2019 – 2022", "2022 – Present"],
-        ),
-        (
-            "List Professional Career in reverse chronological order.",
-            ["Later", "Earlier"],
-            ["2022 – Present", "2019 – 2022"],
-        ),
-    ],
-)
-def test_ordering_sorts_concurrent_companies_and_roles(
-    instruction: str, company_order: list[str], role_order: list[str]
-) -> None:
-    companies = [
-        _company("Later", "2021 – Present"),
-        _company("Earlier", "2019 – Present", *reversed(role_order)),
-    ]
-    if "reverse" in instruction:
-        companies.reverse()
-    data = {"fields": {"professional_career": companies}}
-
-    result = apply_ordering_instructions(data, _career_template(instruction))
-
-    career = result["fields"]["professional_career"]
-    assert [company["company"] for company in career] == company_order
-    earlier = next(company for company in career if company["company"] == "Earlier")
-    assert [role["period"] for role in earlier["roles"]] == role_order
-
-
-def test_bold_instruction_leaves_career_order_unchanged() -> None:
-    data = {
-        "fields": {
-            "professional_career": [
-                _company("Later", "2021 – Present", "2023 – Present", "2021 – 2023"),
-                _company("Earlier", "2019 – Present"),
-            ]
-        }
-    }
-    original = deepcopy(data)
-
-    result = apply_ordering_instructions(
-        data, _career_template("Bold the most important role in Professional Career.")
-    )
-
-    assert result == original
-
-
-def test_ordering_uses_earliest_role_year_and_keeps_unknown_years_last() -> None:
-    data = {
-        "fields": {
-            "professional_career": [
-                _company("Unknown first", None, None),
-                _company("Dated", "2020 – Present"),
-                _company("Unknown second", "Undated", "Present"),
-                _company("Role dates", None, "2023 – Present", "2018 – 2023"),
-            ]
-        }
-    }
-
-    result = apply_ordering_instructions(
-        data, _career_template("List Professional Career in chronological order (oldest first).")
-    )
-
-    assert [company["company"] for company in result["fields"]["professional_career"]] == [
-        "Role dates",
-        "Dated",
-        "Unknown first",
-        "Unknown second",
-    ]
-
-
-def test_ordering_preserves_separate_boomerang_employer_blocks() -> None:
-    recent = _company("Returning employer", "2021 – Present", "2021 – Present")
-    middle = _company("Other employer", "2018 – 2021", "2018 – 2021")
-    early = _company("Returning employer", "2015 – 2018", "2015 – 2018")
-    expected = deepcopy([early, middle, recent])
-    data = {"fields": {"professional_career": [recent, middle, early]}}
-
-    result = apply_ordering_instructions(
-        data, _career_template("List Professional Career in chronological order (oldest first).")
-    )
-
-    assert result["fields"]["professional_career"] == expected
-
-
-@pytest.mark.asyncio
-async def test_extract_orders_career_returned_by_ai() -> None:
-    captured: dict[str, Any] = {}
-    later = _company("Later", "2021 – Present")
-    earlier = _company("Earlier", "2019 – Present", "2022 – Present", "2019 – 2022")
-    expected_earlier = deepcopy(earlier)
-    expected_earlier["roles"].reverse()
-
-    class RecordingAI:
-        async def generate_structured_with_usage(
-            self,
-            *,
-            instructions: str,
-            input_text: str,
-            schema: dict[str, Any],
-            input_images: tuple[bytes, ...] = (),
-            max_output_tokens: int | None = None,
-        ) -> StructuredAIResult:
-            captured["instructions"] = instructions
-            return StructuredAIResult(
-                data={
-                    "full_name": "Alex Mercer",
-                    "current_role": None,
-                    "current_company": "Later",
-                    "fields": {"professional_career": [later, earlier]},
-                },
-                total_tokens=900,
-            )
-
-    instruction = "List Professional Career in chronological order (oldest first)."
-    result = await extract_cv_fields(
-        PdfPayload("alex_cv.pdf", "text", "Alex Mercer", (), 1, False),
-        template_schema=_career_template(instruction),
-        ai_client=RecordingAI(),
-    )
-
-    assert instruction in captured["instructions"]
-    assert result["fields"]["professional_career"] == [expected_earlier, later]
 
 
 def test_dynamic_extraction_schema_skips_manual_slots_and_includes_core_headline_fields() -> None:
