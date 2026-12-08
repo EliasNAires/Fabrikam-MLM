@@ -78,6 +78,31 @@ flowchart LR
 
 ---
 
+## 4b. Task 8 Calibration Results (2026-12-07)
+
+Model `gpt-5.1-2025-11-13` via the personal profile (same request shape as the provisioned deployment). Full per-iteration log: `tmp-calibration/changelog.md` (local only).
+
+**Harness additions:** Golden tier now holds the two Fabrikam templates (templates only — PII-swapped Golden CVs still pending); Dev gained `dev_t5` (optional sections, re-worded ordering instruction), `dev_t6` (personal-details-heavy), `dev_cv11` (dense 6-page), `dev_cv12–14` (no personal details / scanned / decoy facts); a fresh exam tier `held_out_v2` (5 templates, 12 CVs, never inspected) replaced the original Held-Out set, which was spent after three runs. `run_eval.py` stores each finalized template schema in the JSON report.
+
+**Fresh exam (`held_out_v2`), same harness and scorer:**
+
+| Metric | `main` before merge (2 runs) | After Task 8 (5 runs) |
+| :--- | :---: | :---: |
+| Hallucination | 0% | 0% |
+| Validation gate | 100% | 100% |
+| Extraction crashes (dense CVs) | 2 per run | 0 |
+| Valid `.docx` & zero leaks | 69% | 90% avg (100% in 3/5) |
+| Template anchor accuracy | 84–87% | ~98% |
+| Scalar accuracy | 89% | 94–100% |
+| List F1 | 70–77% | 68–98% (unstable) |
+| Missing-field policy | 50–64% | ~56% |
+| Order (oldest-first) | 0.67–1.0 | 0.5–1.0 |
+| Reserved TPM / CV (mean / P95) | 2,954 / 4,845 | 2,925 / 7,151 |
+
+The higher P95 reservation is intentional: dense CVs now reserve enough output to finish instead of crashing at the old flat 2,500-token cap, while every single request stays inside the 10k quota.
+
+**Open items:** missing-field policy (~56%) is undiagnosed and may come from the new exam's own expectations (audit the `held_out_v2` fixtures first); AI-applied ordering is weaker than the reverted deterministic sort (see the instruction-effects improvement proposal); list F1 varies run-to-run; Golden CVs not yet created.
+
 ## 5. Final Live Azure Verification (Pre-Freeze)
 
 Once `calibration/task-8` passes the Held-Out gate and merges to `main`:
