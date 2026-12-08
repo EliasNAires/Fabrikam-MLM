@@ -4,6 +4,7 @@ from io import BytesIO
 from app.services.zip_export import (
     build_reports_zip,
     content_disposition_attachment,
+    disambiguated_docx_filename,
     safe_docx_filename,
     sanitize_filename_stem,
 )
@@ -68,3 +69,16 @@ def test_content_disposition_attachment_handles_ascii_and_non_latin1_unicode() -
     non_latin.encode("ascii")
     assert 'filename="report.docx"' in non_latin
     assert "filename*=UTF-8''" in non_latin
+
+
+def test_disambiguated_docx_filename_matches_zip_export_ordering() -> None:
+    siblings = [
+        ("c1", "Henrik Dahl"),
+        ("c2", "Ana Paz"),
+        ("c3", "henrik dahl"),
+        ("c4", "HENRIK DAHL"),
+    ]
+    assert disambiguated_docx_filename("c1", siblings, "Henrik Dahl") == "Henrik_Dahl.docx"
+    assert disambiguated_docx_filename("c2", siblings, "Ana Paz") == "Ana_Paz.docx"
+    assert disambiguated_docx_filename("c3", siblings, "henrik dahl") == "henrik_dahl_2.docx"
+    assert disambiguated_docx_filename("c4", siblings, "HENRIK DAHL") == "HENRIK_DAHL_3.docx"

@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { StatusView } from "@/lib/status";
+import { cn } from "@/lib/utils";
 
 export function StatusBadge({ view }: { view: StatusView }) {
   return (
@@ -77,5 +78,45 @@ export function SegmentedControl<T extends string>({
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
+  );
+}
+
+const EMPTY_ICON_TONE = {
+  primary: "bg-primary-soft text-primary",
+  muted: "bg-muted text-muted-foreground",
+  danger: "bg-danger-bg text-danger",
+} as const;
+
+/** Shared empty, not-found, error, and restricted state block (spec §8 & §10). */
+export function EmptyState({
+  icon: Icon,
+  iconTone = "primary",
+  headingAs = "h2",
+  title,
+  body,
+  actions,
+  footer,
+  className,
+}: {
+  icon: LucideIcon;
+  iconTone?: keyof typeof EMPTY_ICON_TONE;
+  headingAs?: "h1" | "h2";
+  title: string;
+  body: string;
+  actions?: React.ReactNode;
+  footer?: React.ReactNode;
+  className?: string;
+}) {
+  const Heading = headingAs;
+  return (
+    <div className={cn("flex flex-col items-center py-16 text-center", className)}>
+      <div className={cn("grid size-10 place-items-center rounded-full", EMPTY_ICON_TONE[iconTone])}>
+        <Icon className="size-4" strokeWidth={1.8} aria-hidden />
+      </div>
+      <Heading className="mt-4 text-lg font-semibold">{title}</Heading>
+      <p className="mt-1 max-w-sm text-sm text-muted-foreground">{body}</p>
+      {actions && <div className="mt-5 flex flex-wrap items-center justify-center gap-2">{actions}</div>}
+      {footer && <div className="mt-2.5 text-xs text-muted-foreground">{footer}</div>}
+    </div>
   );
 }

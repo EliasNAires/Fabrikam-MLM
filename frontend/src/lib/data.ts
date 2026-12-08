@@ -21,6 +21,13 @@ export class SessionExpiredError extends Error {
   }
 }
 
+/** The requested resource does not exist (404 or invalid resource ID). */
+export class NotFoundError extends Error {
+  constructor(message = "Resource not found.") {
+    super(message);
+  }
+}
+
 export type TemplateParseErrorCode = "not_docx" | "unreadable" | "no_fields";
 
 /** The uploaded .docx could not be parsed; the active template is unchanged. */
@@ -210,12 +217,20 @@ function assertOk(response: Response, error: unknown, fallback: string): void {
 // Session (live API)
 // ---------------------------------------------------------------------------------------
 
+let inFlightSession: Promise<User | null> | null = null;
+
 export async function getSession(): Promise<User | null> {
-  const { data, response } = await api.GET("/api/auth/me");
-  if (response.status === 401 || !response.ok || !data) {
-    return null;
-  }
-  return mapUser(data);
+  if (inFlightSession) return inFlightSession;
+  inFlightSession = (async () => {
+    const { data, response } = await api.GET("/api/auth/me");
+    if (response.status === 401 || !response.ok || !data) {
+      return null;
+    }
+    return mapUser(data);
+  })().finally(() => {
+    inFlightSession = null;
+  });
+  return inFlightSession;
 }
 
 /** Returns null when the email or password is incorrect. */
@@ -238,10 +253,18 @@ export async function signOut(): Promise<void> {
 // Positions (live API)
 // ---------------------------------------------------------------------------------------
 
+let inFlightPositions: Promise<PositionSummary[]> | null = null;
+
 export async function listPositions(): Promise<PositionSummary[]> {
-  const { data, response, error } = await api.GET("/api/positions");
-  assertOk(response, error, "Unable to load positions.");
-  return data!.map(mapPositionSummary);
+  if (inFlightPositions) return inFlightPositions;
+  inFlightPositions = (async () => {
+    const { data, response, error } = await api.GET("/api/positions");
+    assertOk(response, error, "Unable to load positions.");
+    return data!.map(mapPositionSummary);
+  })().finally(() => {
+    inFlightPositions = null;
+  });
+  return inFlightPositions;
 }
 
 export async function createPosition(input: { jobTitle: string; hiringCompany: string }): Promise<PositionSummary> {
@@ -259,6 +282,10 @@ export async function getPosition(id: string): Promise<PositionDetail> {
   const { data, response, error } = await api.GET("/api/positions/{position_id}", {
     params: { path: { position_id: id } },
   });
+  assertAuthenticated(response);
+  if (response.status === 404 || response.status === 422) {
+    throw new NotFoundError(extractErrorMessage(error, "Position not found."));
+  }
   assertOk(response, error, "Unable to load position.");
   return mapPositionDetail(data!);
 }

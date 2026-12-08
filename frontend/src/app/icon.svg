@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>.ring{display:none}@media (prefers-color-scheme:dark){.ring{display:inline}}</style>
+  <rect width="32" height="32" rx="7" fill="#1e3a5f"/>
+  <rect class="ring" x="1" y="1" width="30" height="30" rx="6" fill="none" stroke="#ffffff" stroke-opacity=".28" stroke-width="2"/>
+  <path fill="#fff" d="M10 8h12v4h-8v2h6v4h-6v6h-4z"/>
+</svg>

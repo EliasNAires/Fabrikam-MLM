@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PositionScreen } from "./position-screen";
 import type { PositionEvent } from "@/lib/data";
+import { NotFoundError } from "@/lib/data";
 import type { CandidateRow, PositionDetail, User } from "@/lib/types";
 
 const consultantUser: User = {
@@ -358,13 +359,18 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
       ),
     );
 
-    // Duplicate badge + tooltip and blank-field count indicator
+    // Duplicate badge + tooltip and compact +1 chip for additional blank-field count
     const dupBadge = screen.getByText("Possible duplicate");
     await user.hover(dupBadge);
     expect(
       await screen.findByRole("tooltip", { name: /VP Finance · Tailspin/i }),
     ).toBeInTheDocument();
-    expect(screen.getByText("2 blank fields")).toBeInTheDocument();
+    const plusOne = screen.getByText("+1");
+    expect(plusOne).toBeInTheDocument();
+    fireEvent.focus(plusOne);
+    expect(
+      await screen.findByRole("tooltip", { name: /2 fields left blank/i }),
+    ).toBeInTheDocument();
 
     // Failed report offers Retry and surfaces 409 error inline while keeping .docx downloadable
     expect(
@@ -469,16 +475,12 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     await waitFor(() => expect(mocks.deleteCandidate).toHaveBeenCalledWith("pos-1", "cand-1"));
     await waitFor(() => expect(mocks.getPosition).toHaveBeenCalledTimes(2));
 
-    // Delete position via header menu -> type-to-confirm -> redirects to /
+    // Delete position via header menu -> 0 candidates skips type-to-confirm -> redirects to /
     await user.click(screen.getByRole("button", { name: "More position actions" }));
     await user.click(await screen.findByRole("menuitem", { name: /delete position/i }));
     const deletePosDialog = await screen.findByRole("alertdialog");
+    expect(within(deletePosDialog).getByText(/this position has no candidates/i)).toBeInTheDocument();
     const submitPos = within(deletePosDialog).getByRole("button", { name: "Delete position" });
-    expect(submitPos).toBeDisabled();
-    await user.type(
-      within(deletePosDialog).getByLabelText(/type chief financial officer to confirm/i),
-      "Chief Financial Officer",
-    );
     expect(submitPos).toBeEnabled();
     await user.click(submitPos);
 
@@ -577,5 +579,47 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
       triggerError?.(expiredErr);
     });
     expect(mockReportError).toHaveBeenCalledWith(expiredErr);
+  });
+
+  it("renders a 404 state without Try again and never opens SSE when position is not found", async () => {
+    mocks.getPosition.mockRejectedValueOnce(new NotFoundError("Position not found."));
+
+    render(
+      <TooltipProvider>
+        <PositionScreen positionId="bad-id" />
+      </TooltipProvider>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "This position doesn't exist" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to positions" })).toHaveAttribute("href", "/");
+    expect(screen.queryByRole("button", { name: /try again/i })).not.toBeInTheDocument();
+    expect(mocks.subscribeToPosition).not.toHaveBeenCalled();
+    expect(document.title).toBe("Not found · Fabrikam");
+  });
+
+  it("defers opening SSE until the initial position load succeeds and updates document.title", async () => {
+    let resolvePosition!: (value: PositionDetail) => void;
+    mocks.getPosition.mockReturnValueOnce(
+      new Promise<PositionDetail>((resolve) => {
+        resolvePosition = resolve;
+      }),
+    );
+    mocks.subscribeToPosition.mockReturnValue(() => {});
+
+    render(
+      <TooltipProvider>
+        <PositionScreen positionId="pos-1" />
+      </TooltipProvider>,
+    );
+
+    expect(mocks.subscribeToPosition).not.toHaveBeenCalled();
+
+    act(() => {
+      resolvePosition(basePosition());
+    });
+
+    await screen.findByRole("heading", { name: "Chief Financial Officer" });
+    await waitFor(() => expect(mocks.subscribeToPosition).toHaveBeenCalledTimes(1));
+    expect(document.title).toBe("Chief Financial Officer · Fabrikam");
   });
 });

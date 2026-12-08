@@ -42,7 +42,7 @@ from app.services.token_bucket import SlidingWindowTokenBucket
 from app.services.zip_export import (
     build_reports_zip,
     content_disposition_attachment,
-    safe_docx_filename,
+    disambiguated_docx_filename,
     sanitize_filename_stem,
 )
 
@@ -577,7 +577,18 @@ async def download_candidate_report(
             detail="Generated report file not found.",
         ) from exc
 
-    file_name = safe_docx_filename(candidate.full_name)
+    sibling_rows = (
+        await db.execute(
+            select(Candidate.id, Candidate.full_name)
+            .where(Candidate.position_id == position_id)
+            .order_by(Candidate.cv_uploaded_at.asc(), Candidate.id.asc())
+        )
+    ).all()
+    file_name = disambiguated_docx_filename(
+        candidate.id,
+        [(row[0], row[1]) for row in sibling_rows],
+        candidate.full_name,
+    )
     return Response(
         content=docx_bytes,
         media_type=DOCX_CONTENT_TYPE,

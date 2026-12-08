@@ -2,19 +2,24 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DeletePositionDialog } from "@/components/position/delete-dialogs";
+import { NewPositionDialog } from "@/components/positions/new-position-dialog";
 import { ReviewConfirm } from "@/components/templates/review-confirm";
 import type { TemplateDraft } from "@/lib/types";
 
 describe("Delete position (type-to-confirm)", () => {
-  const position = { jobTitle: "Chief Financial Officer", hiringCompany: "Halden Maritime Group", candidateCount: 4 };
+  const position = { jobTitle: "Chief Financial Officer", hiringCompany: "Halden Maritime Group", candidateCount: 4, readyCount: 3 };
 
-  it("keeps Delete disabled until the position name is typed exactly", async () => {
+  it("keeps Delete disabled until the position name is typed exactly, with non-prefilled placeholder and auto-focus", async () => {
     const onConfirm = vi.fn().mockResolvedValue(undefined);
     render(<DeletePositionDialog open position={position} onOpenChange={vi.fn()} onConfirm={onConfirm} />);
 
-    expect(screen.getByText(/its 4 candidates, their CVs and every report/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: 'Delete "Chief Financial Officer"?' })).toBeInTheDocument();
+    expect(screen.getByText(/4 candidates/i)).toBeInTheDocument();
+    expect(screen.getByText(/3 reports/i)).toBeInTheDocument();
     const deleteButton = screen.getByRole("button", { name: "Delete position" });
     const input = screen.getByLabelText(/type chief financial officer to confirm/i);
+    expect(input).toHaveAttribute("placeholder", "Type the position name");
+    expect(input).toHaveFocus();
 
     await userEvent.type(input, "Chief Financial");
     expect(deleteButton).toBeDisabled();
@@ -24,6 +29,26 @@ describe("Delete position (type-to-confirm)", () => {
     await userEvent.click(deleteButton);
     expect(onConfirm).toHaveBeenCalledOnce();
   });
+
+  it("skips type-to-confirm when the position has 0 candidates", async () => {
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    render(
+      <DeletePositionDialog
+        open
+        position={{ ...position, candidateCount: 0, readyCount: 0 }}
+        onOpenChange={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    expect(screen.getByText(/this position has no candidates/i)).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Type the position name")).not.toBeInTheDocument();
+    const deleteButton = screen.getByRole("button", { name: "Delete position" });
+    expect(deleteButton).toBeEnabled();
+    await userEvent.click(deleteButton);
+    expect(onConfirm).toHaveBeenCalledOnce();
+  });
+
   it("clears a prior error when closed and reopened", async () => {
     const onConfirm = vi.fn().mockRejectedValue(new Error("Server busy"));
     const onOpenChange = vi.fn();
@@ -39,6 +64,31 @@ describe("Delete position (type-to-confirm)", () => {
     rerender(<DeletePositionDialog open={false} position={position} onOpenChange={onOpenChange} onConfirm={onConfirm} />);
     rerender(<DeletePositionDialog open position={position} onOpenChange={onOpenChange} onConfirm={onConfirm} />);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
+describe("NewPositionDialog", () => {
+  it("enforces maxLength=120, shows character counter from 100 chars, and trims on submit", async () => {
+    const onCreate = vi.fn().mockResolvedValue(null);
+    render(<NewPositionDialog open onOpenChange={vi.fn()} onCreate={onCreate} />);
+
+    const titleInput = screen.getByLabelText("Job title");
+    const companyInput = screen.getByLabelText("Hiring company");
+    expect(titleInput).toHaveAttribute("maxlength", "120");
+    expect(companyInput).toHaveAttribute("maxlength", "120");
+    expect(screen.queryByText(/\/ 120/)).not.toBeInTheDocument();
+
+    const longTitle = "A".repeat(105);
+    await userEvent.type(titleInput, `  ${longTitle}  `);
+    expect(screen.getByText("109 / 120")).toBeInTheDocument();
+
+    await userEvent.type(companyInput, "  Nordic Group  ");
+    await userEvent.click(screen.getByRole("button", { name: "Create position" }));
+
+    expect(onCreate).toHaveBeenCalledWith({
+      jobTitle: longTitle,
+      hiringCompany: "Nordic Group",
+    });
   });
 });
 

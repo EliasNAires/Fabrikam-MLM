@@ -1,11 +1,13 @@
 "use client";
 
-import { RefreshCw, TriangleAlert } from "lucide-react";
+import { Briefcase, RefreshCw, TriangleAlert } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { Dropzone } from "@/components/dropzone";
+import { EmptyState } from "@/components/kit";
 import { BatchPanel } from "@/components/position/batch-panel";
 import { CandidateSheet } from "@/components/position/candidate-sheet";
 import { CandidatesTable } from "@/components/position/candidates-table";
@@ -29,6 +31,7 @@ import {
   downloadCandidateReport,
   downloadPositionReportsZip,
   getPosition,
+  NotFoundError,
   regenerateReports,
   replaceCv,
   subscribeToPosition,
@@ -36,6 +39,7 @@ import {
 } from "@/lib/data";
 import { differsFromActiveTemplate, isReportBusy } from "@/lib/status";
 import type { CandidateRow, PositionDetail, ReportStatus } from "@/lib/types";
+import { useDocumentTitle } from "@/lib/use-document-title";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
 import { useResource } from "@/lib/use-resource";
 
@@ -51,17 +55,21 @@ function withCandidateStatus(
 
 export function PositionScreen({ positionId }: { positionId: string }) {
   const router = useRouter();
-  const { user, reportError } = useSession();
+  const { user, reportError, setPositionCount } = useSession();
   const [regenIds, setRegenIds] = useState<string[]>([]);
   const fetchPosition = useCallback(() => getPosition(positionId), [positionId]);
   const handlePositionLoaded = useCallback((next: PositionDetail) => {
     if (!next.candidates.some(isBusy)) setRegenIds([]);
   }, []);
-  const { data: position, error: loadError, reload, setData: setPosition } = useResource(
+  const { data: position, error: loadError, errorCause: loadErrorCause, reload, setData: setPosition } = useResource(
     fetchPosition,
     reportError,
     handlePositionLoaded,
   );
+  const isNotFound = loadErrorCause instanceof NotFoundError;
+  const hasLoaded = position !== undefined && !loadError;
+
+  useDocumentTitle(isNotFound ? "Not found" : (position?.jobTitle ?? "Position"));
   const [batch, dispatch] = useReducer(batchReducer, emptyBatch);
   const batchItemsRef = useRef<BatchItem[]>([]);
   const inFlightUploadIdsRef = useRef<Set<string>>(new Set());
@@ -75,11 +83,10 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [sheetError, setSheetError] = useState<string | null>(null);
 
-  // One live channel per Position. Replays recent job states on connect/reconnect;
-  // initial open and reconnects re-sync Position state, and unreplayed pending uploads
-  // after a reconnect become retryable so the page never hangs with a stuck leave guard.
+  // One live channel per Position. Only open after the initial position load succeeds so
+  // 404/bad-id routes never open an SSE stream. Replays recent job states on connect/reconnect.
   useEffect(() => {
-    if (loadError) return;
+    if (!hasLoaded) return;
     return subscribeToPosition(
       positionId,
       (event) => {
@@ -125,7 +132,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
         onError: reportError,
       },
     );
-  }, [loadError, positionId, reload, reportError, setPosition]);
+  }, [hasLoaded, positionId, reload, reportError, setPosition]);
 
   useLeaveGuard(
     hasUnsavedWork(batch),
@@ -138,16 +145,44 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   const regenerating = inPanel.some(isBusy) ? inPanel : [];
 
   if (loadError) {
+    if (isNotFound) {
+      return (
+        <AppShell breadcrumbs={[{ label: "Positions", href: "/" }, { label: "Not found" }]}>
+          <EmptyState
+            icon={Briefcase}
+            iconTone="muted"
+            headingAs="h1"
+            title="This position doesn't exist"
+            body="It may have been deleted, or the link is incomplete."
+            actions={
+              <Button asChild>
+                <Link href="/">Back to positions</Link>
+              </Button>
+            }
+          />
+        </AppShell>
+      );
+    }
     return (
       <AppShell breadcrumbs={[{ label: "Positions", href: "/" }, { label: "Position" }]}>
-        <Alert className="max-w-xl border-danger-border bg-danger-bg text-danger">
-          <TriangleAlert strokeWidth={1.8} />
-          <AlertDescription className="text-danger">We couldn&apos;t load this position. {loadError}</AlertDescription>
-        </Alert>
-        <Button variant="outline" className="mt-4" onClick={reload}>
-          <RefreshCw strokeWidth={1.8} />
-          Try again
-        </Button>
+        <EmptyState
+          icon={TriangleAlert}
+          iconTone="danger"
+          headingAs="h1"
+          title="We couldn't load this position"
+          body="Check your connection and try again."
+          actions={
+            <>
+              <Button onClick={reload}>
+                <RefreshCw strokeWidth={1.8} />
+                Try again
+              </Button>
+              <Button variant="ghost" asChild>
+                <Link href="/">Back to positions</Link>
+              </Button>
+            </>
+          }
+        />
       </AppShell>
     );
   }
@@ -340,7 +375,8 @@ export function PositionScreen({ positionId }: { positionId: string }) {
               } catch (error) {
                 throw new Error(reportError(error));
               }
-              toast.success(`Position "${position.jobTitle}" deleted`);
+              setPositionCount?.(undefined);
+              toast.success(`"${position.jobTitle}" deleted.`);
               router.replace("/");
             }}
           />

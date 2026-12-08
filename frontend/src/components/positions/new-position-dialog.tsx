@@ -15,6 +15,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
+const MAX_LENGTH = 120;
+const COUNTER_THRESHOLD = 100;
+
 interface NewPositionDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -48,7 +51,10 @@ export function NewPositionDialog({ open, onOpenChange, onCreate }: NewPositionD
             e.preventDefault();
             if (!valid) return;
             setSaving(true);
-            const message = await onCreate({ jobTitle, hiringCompany });
+            const message = await onCreate({
+              jobTitle: jobTitle.trim(),
+              hiringCompany: hiringCompany.trim(),
+            });
             setSaving(false);
             if (message) setError(message);
             else close(false);
@@ -62,7 +68,18 @@ export function NewPositionDialog({ open, onOpenChange, onCreate }: NewPositionD
             <Label htmlFor="job-title" className="text-[13px]">
               Job title
             </Label>
-            <Input id="job-title" autoFocus value={jobTitle} onChange={(e) => setJobTitle(e.target.value)} />
+            <Input
+              id="job-title"
+              autoFocus
+              maxLength={MAX_LENGTH}
+              value={jobTitle}
+              onChange={(e) => setJobTitle(e.target.value)}
+            />
+            {jobTitle.length >= COUNTER_THRESHOLD && (
+              <p className="text-right text-xs text-muted-foreground tabular-nums">
+                {jobTitle.length} / {MAX_LENGTH}
+              </p>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="hiring-company" className="text-[13px]">
@@ -71,12 +88,20 @@ export function NewPositionDialog({ open, onOpenChange, onCreate }: NewPositionD
             <Input
               id="hiring-company"
               aria-describedby="hiring-company-hint"
+              maxLength={MAX_LENGTH}
               value={hiringCompany}
               onChange={(e) => setHiringCompany(e.target.value)}
             />
-            <p id="hiring-company-hint" className="text-xs text-muted-foreground">
-              Use the company name exactly as it should appear to the client.
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <p id="hiring-company-hint" className="text-xs text-muted-foreground">
+                Use the company name exactly as it should appear to the client.
+              </p>
+              {hiringCompany.length >= COUNTER_THRESHOLD && (
+                <p className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                  {hiringCompany.length} / {MAX_LENGTH}
+                </p>
+              )}
+            </div>
           </div>
           {error && (
             <p role="alert" className="text-xs text-danger">

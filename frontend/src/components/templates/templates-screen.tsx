@@ -1,13 +1,14 @@
 "use client";
 
-import { Loader2, TriangleAlert, Upload } from "lucide-react";
+import { Layers, Loader2, TriangleAlert, Upload } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 import { useFilePicker } from "@/components/file-picker";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { Dropzone } from "@/components/dropzone";
 import { FileIcon } from "@/components/file-icon";
-import { PageHeader } from "@/components/kit";
+import { EmptyState, PageHeader } from "@/components/kit";
 import { useSession } from "@/components/session";
 import { ReviewConfirm } from "@/components/templates/review-confirm";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -35,6 +36,7 @@ import {
 } from "@/lib/data";
 import { formatDate, plural } from "@/lib/format";
 import type { TemplateDraft, TemplateVersion } from "@/lib/types";
+import { useDocumentTitle } from "@/lib/use-document-title";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
 import { useResource } from "@/lib/use-resource";
 
@@ -47,10 +49,26 @@ type UploadState =
 /** Screens 08, 08b and 09, plus states F (parse error) and G (reading the template). */
 export function TemplatesScreen() {
   const { user } = useSession();
+  useDocumentTitle("Report templates");
   if (user.role !== "manager") {
     return (
       <AppShell breadcrumbs={[{ label: "Report templates" }]}>
-        <p className="text-sm text-muted-foreground">Only Managers can change the report template.</p>
+        <PageHeader
+          title="Report templates"
+          description="The Word template every new report is built from. Exactly one version is active."
+        />
+        <EmptyState
+          icon={Layers}
+          iconTone="muted"
+          headingAs="h2"
+          title="Managers only"
+          body="Only Managers can change the report template. New reports use the active template automatically."
+          actions={
+            <Button variant="outline" asChild>
+              <Link href="/">Back to positions</Link>
+            </Button>
+          }
+        />
       </AppShell>
     );
   }
@@ -247,7 +265,9 @@ function VersionsTable({ versions, onReactivate }: { versions: TemplateVersion[]
                 </span>
               </TableCell>
               <TableCell className="text-muted-foreground">{plural(v.fieldCount, "field")}</TableCell>
-              <TableCell className="text-muted-foreground">{v.reportCount > 0 ? plural(v.reportCount, "report") : "—"}</TableCell>
+              <TableCell className="tabular-nums text-muted-foreground">
+                {v.reportCount > 0 ? plural(v.reportCount, "report") : "0"}
+              </TableCell>
               <TableCell>
                 <p className="text-[13px]">{v.uploadedByName}</p>
                 <p className="text-xs text-muted-foreground">{formatDate(v.createdAt)}</p>

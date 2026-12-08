@@ -1,6 +1,7 @@
 import re
 import unicodedata
 import zipfile
+from collections.abc import Sequence
 from io import BytesIO
 from pathlib import PurePosixPath
 from urllib.parse import quote
@@ -63,6 +64,26 @@ def sanitize_filename_stem(name: str, fallback: str = "Candidate") -> str:
 
 def safe_docx_filename(full_name: str) -> str:
     return f"{sanitize_filename_stem(full_name)}.docx"
+
+
+def disambiguated_docx_filename[T](
+    target_id: T,
+    ordered_candidates: Sequence[tuple[T, str]],
+    fallback_full_name: str,
+) -> str:
+    """Return a case-insensitively disambiguated .docx filename matching ZIP export ordering."""
+    used_lower: set[str] = set()
+    for cid, full_name in ordered_candidates:
+        stem = sanitize_filename_stem(full_name)
+        candidate_name = f"{stem}.docx"
+        suffix = 2
+        while candidate_name.lower() in used_lower:
+            candidate_name = f"{stem}_{suffix}.docx"
+            suffix += 1
+        used_lower.add(candidate_name.lower())
+        if cid == target_id:
+            return candidate_name
+    return safe_docx_filename(fallback_full_name)
 
 
 def _ascii_fallback_filename(filename: str, fallback_stem: str = "report") -> str:

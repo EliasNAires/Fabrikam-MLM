@@ -46,16 +46,18 @@ function InlineError({ message }: { message: string | null }) {
 
 interface DeletePositionDialogProps {
   open: boolean;
-  position: { jobTitle: string; hiringCompany: string; candidateCount: number };
+  position: { jobTitle: string; hiringCompany: string; candidateCount: number; readyCount?: number };
   onOpenChange: (open: boolean) => void;
   onConfirm: () => Promise<void>;
 }
 
-/** Manager only. `onConfirm` rejects with a displayable message on failure. Type-to-confirm, because the cascade wipes every CV and report of the Position. */
+/** Manager only. `onConfirm` rejects with a displayable message on failure. Type-to-confirm when candidates exist. */
 export function DeletePositionDialog({ open, position, onOpenChange, onConfirm }: DeletePositionDialogProps) {
   const [typed, setTyped] = useState("");
   const { running: deleting, error, run, reset } = useConfirmAction(onConfirm);
-  const matches = typed.trim() === position.jobTitle;
+  const hasCandidates = position.candidateCount > 0;
+  const reportCount = position.readyCount ?? position.candidateCount;
+  const canConfirm = !hasCandidates || typed.trim() === position.jobTitle.trim();
 
   const close = (next: boolean) => {
     if (!next) {
@@ -72,11 +74,22 @@ export function DeletePositionDialog({ open, position, onOpenChange, onConfirm }
           <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-danger-bg text-danger">
             <Trash2 className="size-4" strokeWidth={1.8} aria-hidden />
           </span>
-          <div className="space-y-1">
-            <AlertDialogTitle className="text-lg">Delete this position?</AlertDialogTitle>
+          <div className="min-w-0 space-y-1">
+            <AlertDialogTitle className="break-words text-lg">
+              Delete &quot;{position.jobTitle}&quot;?
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently deletes {position.jobTitle} · {position.hiringCompany}, its{" "}
-              {plural(position.candidateCount, "candidate")}, their CVs and every report. This can&apos;t be undone.
+              {hasCandidates ? (
+                <>
+                  This permanently deletes{" "}
+                  <strong className="font-semibold text-foreground">{plural(position.candidateCount, "candidate")}</strong>
+                  , their CVs and{" "}
+                  <strong className="font-semibold text-foreground">{plural(reportCount, "report")}</strong> for{" "}
+                  {position.hiringCompany}. You can&apos;t undo this.
+                </>
+              ) : (
+                "This position has no candidates. It's removed for everyone."
+              )}
             </AlertDialogDescription>
           </div>
         </AlertDialogHeader>
@@ -84,25 +97,31 @@ export function DeletePositionDialog({ open, position, onOpenChange, onConfirm }
           className="space-y-2"
           onSubmit={async (e) => {
             e.preventDefault();
-            if (matches) await run();
+            if (canConfirm) await run();
           }}
         >
-          <Label htmlFor="confirm-position-name" className="text-[13px]">
-            Type {position.jobTitle} to confirm
-          </Label>
-          <Input
-            id="confirm-position-name"
-            autoComplete="off"
-            placeholder={position.jobTitle}
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-          />
+          {hasCandidates && (
+            <>
+              <Label htmlFor="confirm-position-name" className="block text-[13px] font-normal text-muted-foreground">
+                Type <strong className="font-semibold break-words text-foreground">{position.jobTitle}</strong> to confirm
+              </Label>
+              <Input
+                id="confirm-position-name"
+                autoFocus
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Type the position name"
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+              />
+            </>
+          )}
           <InlineError message={error} />
           <AlertDialogFooter className="pt-3">
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <Button type="submit" variant="destructive" disabled={!matches || deleting}>
-              {deleting && <Loader2 className="animate-spin" />}
-              Delete position
+            <Button type="submit" variant="destructive" disabled={!canConfirm || deleting}>
+              {deleting ? <Loader2 className="animate-spin" /> : <Trash2 strokeWidth={1.8} />}
+              {deleting ? "Deleting…" : "Delete position"}
             </Button>
           </AlertDialogFooter>
         </form>

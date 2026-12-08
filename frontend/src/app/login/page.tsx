@@ -1,21 +1,35 @@
 "use client";
 
 import { Loader2 } from "lucide-react";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 import { Brand } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { signIn } from "@/lib/data";
+import { safeNextPath } from "@/lib/navigation";
+import { useDocumentTitle } from "@/lib/use-document-title";
+import { cn } from "@/lib/utils";
 
 /** Screen 00. One generic error for a wrong email or password (no account enumeration). */
 export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginForm />
+    </Suspense>
+  );
+}
+
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useDocumentTitle("Sign in");
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-muted px-4">
@@ -27,10 +41,17 @@ export default function LoginPage() {
           setError(null);
           try {
             const user = await signIn(email, password);
-            if (user) router.replace("/");
-            else setError("Email or password is incorrect.");
+            if (user) {
+              router.replace(safeNextPath(searchParams.get("next")));
+            } else {
+              setError("Email or password is incorrect.");
+            }
           } catch (err) {
-            setError(err instanceof Error ? err.message : "Couldn't sign in. Try again.");
+            if (err instanceof TypeError) {
+              setError("Couldn't reach the server. Try again.");
+            } else {
+              setError(err instanceof Error ? err.message : "Couldn't sign in. Try again.");
+            }
           } finally {
             setBusy(false);
           }
@@ -44,7 +65,19 @@ export default function LoginPage() {
           <Label htmlFor="email" className="text-[13px]">
             Email
           </Label>
-          <Input id="email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          <Input
+            id="email"
+            type="email"
+            autoComplete="username"
+            required
+            aria-invalid={error !== null || undefined}
+            className={cn(error && "border-destructive")}
+            value={email}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              setError(null);
+            }}
+          />
         </div>
         <div className="mt-4 space-y-1.5">
           <Label htmlFor="password" className="text-[13px]">
@@ -56,21 +89,21 @@ export default function LoginPage() {
             autoComplete="current-password"
             required
             aria-invalid={error !== null || undefined}
-            aria-describedby={error ? "sign-in-error" : undefined}
+            aria-describedby="sign-in-error"
+            className={cn(error && "border-destructive")}
             value={password}
             onChange={(e) => {
               setPassword(e.target.value);
               setError(null);
             }}
           />
-          {error && (
-            <p id="sign-in-error" role="alert" className="text-xs text-danger">
-              {error}
-            </p>
-          )}
         </div>
 
-        <Button type="submit" className="mt-6 w-full" disabled={busy}>
+        <div id="sign-in-error" aria-live="polite" className="mt-2 min-h-8 text-xs leading-4 text-danger">
+          {error && <span role="alert">{error}</span>}
+        </div>
+
+        <Button type="submit" className="mt-2 w-full" disabled={busy}>
           {busy && <Loader2 className="animate-spin" />}
           Sign in
         </Button>

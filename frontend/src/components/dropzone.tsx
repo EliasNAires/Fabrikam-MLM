@@ -39,8 +39,9 @@ export function Dropzone({ title, body, hint, buttonLabel, accept, multiple, dis
         if (files.length > 0) onFiles(multiple ? files : files.slice(0, 1));
       }}
       className={cn(
-        "flex flex-col items-center rounded-lg border border-dashed bg-card px-6 py-10 text-center transition-colors",
-        dragging && "border-primary bg-primary-soft",
+        "flex flex-col items-center rounded-lg border-[1.5px] border-dashed border-subtle-foreground bg-card px-6 py-10 text-center transition-colors hover:border-muted-foreground",
+        dragging && "border-primary bg-primary-soft hover:border-primary",
+        disabled && "cursor-not-allowed opacity-60",
         className,
       )}
     >

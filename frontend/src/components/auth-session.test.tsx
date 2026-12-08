@@ -4,19 +4,26 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const replaceMock = vi.fn();
 const routerMock = { replace: replaceMock, push: vi.fn() };
+let mockPathname = "/";
+let mockSearchParams = new URLSearchParams();
 
 vi.mock("next/navigation", () => ({
   useRouter: () => routerMock,
+  usePathname: () => mockPathname,
+  useSearchParams: () => mockSearchParams,
 }));
 
 import LoginPage from "@/app/login/page";
 import { SessionProvider, useSession } from "@/components/session";
 import { SessionExpiredError } from "@/lib/data";
 import * as data from "@/lib/data";
+import { safeNextPath } from "@/lib/navigation";
 
 afterEach(() => {
   cleanup();
   replaceMock.mockReset();
+  mockPathname = "/";
+  mockSearchParams = new URLSearchParams();
   vi.restoreAllMocks();
 });
 
@@ -80,6 +87,63 @@ describe("LoginPage", () => {
     expect(replaceMock).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
   });
+
+  it("maps TypeError network failures to a friendly message and always reserves the error slot", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(data, "signIn").mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    render(<LoginPage />);
+    const errorSlot = document.getElementById("sign-in-error");
+    expect(errorSlot).toBeInTheDocument();
+    expect(errorSlot).toHaveClass("min-h-8");
+
+    await user.type(screen.getByLabelText("Email"), "clara.whitfield@fabrikam.example");
+    await user.type(screen.getByLabelText("Password"), "fabrikam-dev");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach the server. Try again.");
+  });
+
+  it("redirects to a valid relative ?next= path after sign-in and rejects external URLs", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(data, "signIn").mockResolvedValue({
+      id: "u-1",
+      email: "clara.whitfield@fabrikam.example",
+      name: "Clara Whitfield",
+      role: "consultant",
+    });
+
+    mockSearchParams = new URLSearchParams("next=/positions/pos-42");
+    const { unmount } = render(<LoginPage />);
+    await user.type(screen.getByLabelText("Email"), "clara.whitfield@fabrikam.example");
+    await user.type(screen.getByLabelText("Password"), "fabrikam-dev");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/positions/pos-42"));
+
+    unmount();
+    replaceMock.mockReset();
+
+    mockSearchParams = new URLSearchParams("next=https://evil.example/phish");
+    render(<LoginPage />);
+    await user.type(screen.getByLabelText("Email"), "clara.whitfield@fabrikam.example");
+    await user.type(screen.getByLabelText("Password"), "fabrikam-dev");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/"));
+  });
+});
+
+describe("safeNextPath", () => {
+  it("allows relative paths and rejects protocol-relative, backslash, external, and /login targets", () => {
+    expect(safeNextPath("/positions/123")).toBe("/positions/123");
+    expect(safeNextPath("/templates?tab=all")).toBe("/templates?tab=all");
+    expect(safeNextPath("//evil.example")).toBe("/");
+    expect(safeNextPath("/\\evil.example")).toBe("/");
+    expect(safeNextPath("https://evil.example")).toBe("/");
+    expect(safeNextPath("javascript:alert(1)")).toBe("/");
+    expect(safeNextPath("/login")).toBe("/");
+    expect(safeNextPath("/login?next=/")).toBe("/");
+    expect(safeNextPath(null)).toBe("/");
+  });
 });
 
 describe("SessionProvider", () => {
@@ -94,6 +158,19 @@ describe("SessionProvider", () => {
 
     await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/login"));
     expect(screen.queryByTestId("user-name")).toBeNull();
+  });
+
+  it("preserves deep-link path via ?next= when redirecting unauthenticated visitors", async () => {
+    mockPathname = "/positions/pos-99";
+    vi.spyOn(data, "getSession").mockResolvedValueOnce(null);
+
+    render(
+      <SessionProvider>
+        <SessionProbe />
+      </SessionProvider>,
+    );
+
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/login?next=%2Fpositions%2Fpos-99"));
   });
 
   it("renders signed-in user, flips expired on 401, and signs out to /login", async () => {

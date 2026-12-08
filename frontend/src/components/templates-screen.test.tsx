@@ -74,7 +74,25 @@ describe("TemplatesScreen behavioral flows", () => {
         <TemplatesScreen />
       </TooltipProvider>,
     );
+    expect(screen.getByRole("heading", { name: "Report templates", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Managers only", level: 2 })).toBeInTheDocument();
     expect(screen.getByText(/only managers can change the report template/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to positions" })).toHaveAttribute("href", "/");
+  });
+
+  it("renders 0 instead of a dash in the Reports column when zero reports exist", async () => {
+    vi.spyOn(data, "listTemplates").mockResolvedValue([v1]);
+
+    render(
+      <TooltipProvider>
+        <TemplatesScreen />
+      </TooltipProvider>,
+    );
+
+    const row = (await screen.findByText("Fabrikam_v1.docx")).closest("tr")!;
+    const cells = row.querySelectorAll("td");
+    expect(cells[4]).toHaveTextContent("0");
+    expect(cells[4]).not.toHaveTextContent("—");
   });
 
   it("calls cancelTemplateDraft when the manager cancels a draft", async () => {

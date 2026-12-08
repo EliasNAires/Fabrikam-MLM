@@ -4,6 +4,8 @@ interface Resource<T> {
   data: T | undefined;
   /** Message to show inline when the last load failed. */
   error: string | null;
+  /** Raw error thrown by the last failed fetch (e.g. NotFoundError). */
+  errorCause: unknown;
   reload: () => void;
   /** Local update between reloads (e.g. a status pushed by a live event). */
   setData: Dispatch<SetStateAction<T | undefined>>;
@@ -20,6 +22,7 @@ export function useResource<T>(
 ): Resource<T> {
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string | null>(null);
+  const [errorCause, setErrorCause] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
   const onLoadRef = useRef(onLoad);
   useEffect(() => {
@@ -33,9 +36,14 @@ export function useResource<T>(
         if (!current) return;
         setData(result);
         setError(null);
+        setErrorCause(null);
         onLoadRef.current?.(result);
       },
-      (failure) => current && setError(describeError(failure)),
+      (failure) => {
+        if (!current) return;
+        setErrorCause(failure);
+        setError(describeError(failure));
+      },
     );
     return () => {
       current = false;
@@ -43,5 +51,5 @@ export function useResource<T>(
   }, [fetcher, describeError, attempt]);
 
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
-  return { data, error, reload, setData };
+  return { data, error, errorCause, reload, setData };
 }
