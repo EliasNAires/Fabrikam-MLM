@@ -16,15 +16,17 @@ from app.services.seed import (
     DEFAULT_CONSULTANT_SEED_PASSWORD,
     DEFAULT_MANAGER_SEED_PASSWORD,
     SEED_ACCOUNTS,
-    default_seed_password_for_role,
 )
 
+_ROLE_PASSWORDS = {
+    "consultant": DEFAULT_CONSULTANT_SEED_PASSWORD,
+    "manager": DEFAULT_MANAGER_SEED_PASSWORD,
+}
 _ROLE_PASSWORD_HASHES = {
-    "consultant": hash_password(DEFAULT_CONSULTANT_SEED_PASSWORD),
-    "manager": hash_password(DEFAULT_MANAGER_SEED_PASSWORD),
+    role: hash_password(password) for role, password in _ROLE_PASSWORDS.items()
 }
 _SEED_PASSWORD_BY_EMAIL = {
-    normalize_email(account.email): default_seed_password_for_role(account.role)
+    normalize_email(account.email): _ROLE_PASSWORDS[account.role]
     for account in SEED_ACCOUNTS
 }
 

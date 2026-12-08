@@ -94,6 +94,33 @@ def test_settings_rejects_blank_or_shared_seed_passwords() -> None:
             ),
         )  # type: ignore[arg-type]
 
+    with pytest.raises(ValidationError, match="DATABASE_URL"):
+        Settings(
+            _env_file=None,
+            **_base_env(
+                DATABASE_URL="postgresql+asyncpg://fabrikam:pg%2Fsecret@localhost:5432/fabrikam",
+                SEED_CONSULTANT_PASSWORD="pg/secret",
+                SEED_MANAGER_PASSWORD="distinct-manager-secret",
+            ),
+        )  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError, match="dev default"):
+        Settings(
+            _env_file=None,
+            **_base_env(COOKIE_SECURE="true"),
+        )  # type: ignore[arg-type]
+
+    prod_settings = Settings(
+        _env_file=None,
+        **_base_env(
+            COOKIE_SECURE="true",
+            SEED_CONSULTANT_PASSWORD="prod-consultant-secret",
+            SEED_MANAGER_PASSWORD="prod-manager-secret",
+        ),
+    )  # type: ignore[arg-type]
+    assert prod_settings.seed_consultant_password == "prod-consultant-secret"
+    assert prod_settings.seed_manager_password == "prod-manager-secret"
+
 
 def test_ai_factory_returns_mock_client_when_mock_ai_enabled() -> None:
     settings = Settings(_env_file=None, **_base_env(MOCK_AI="true"))  # type: ignore[arg-type]

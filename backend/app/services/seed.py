@@ -7,7 +7,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.db import dispose_engine, get_session_factory
-from app.config import get_settings
+from app.config import (
+    DEFAULT_CONSULTANT_SEED_PASSWORD as DEFAULT_CONSULTANT_SEED_PASSWORD,
+)
+from app.config import (
+    DEFAULT_MANAGER_SEED_PASSWORD as DEFAULT_MANAGER_SEED_PASSWORD,
+)
+from app.config import (
+    get_settings,
+    validate_seed_passwords,
+)
 from app.models import User
 from app.services.auth import hash_password, normalize_email
 
@@ -19,22 +28,10 @@ class SeedAccount:
     role: str
 
 
-DEFAULT_CONSULTANT_SEED_PASSWORD = "fabrikam-consultant-dev"
-DEFAULT_MANAGER_SEED_PASSWORD = "fabrikam-manager-dev"
-
-
 @dataclass(frozen=True)
 class SeedResult:
     created: list[User]
     updated: list[User]
-
-
-def default_seed_password_for_role(role: str) -> str:
-    if role == "consultant":
-        return DEFAULT_CONSULTANT_SEED_PASSWORD
-    if role == "manager":
-        return DEFAULT_MANAGER_SEED_PASSWORD
-    raise ValueError(f"Unsupported seed role: {role!r}")
 
 
 SEED_ACCOUNTS: tuple[SeedAccount, ...] = (
@@ -67,12 +64,12 @@ def _resolve_role_passwords(
     resolved_manager = (
         settings.seed_manager_password if manager_password is None else manager_password
     )
-    if not resolved_consultant.strip():
-        raise ValueError("SEED_CONSULTANT_PASSWORD must not be blank.")
-    if not resolved_manager.strip():
-        raise ValueError("SEED_MANAGER_PASSWORD must not be blank.")
-    if resolved_consultant == resolved_manager:
-        raise ValueError("SEED_CONSULTANT_PASSWORD and SEED_MANAGER_PASSWORD must be distinct.")
+    validate_seed_passwords(
+        resolved_consultant,
+        resolved_manager,
+        database_url=settings.database_url if settings is not None else None,
+        reject_dev_defaults=settings.cookie_secure if settings is not None else False,
+    )
     return {
         "consultant": resolved_consultant,
         "manager": resolved_manager,

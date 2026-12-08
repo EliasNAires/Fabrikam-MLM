@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import unquote, urlsplit
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -9,6 +10,45 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 ROOT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 AIProfile = Literal["azure", "personal"]
+
+DEFAULT_CONSULTANT_SEED_PASSWORD = "fabrikam-consultant-dev"
+DEFAULT_MANAGER_SEED_PASSWORD = "fabrikam-manager-dev"
+
+
+def _extract_database_password(database_url: str | None) -> str | None:
+    if not database_url:
+        return None
+    raw_password = urlsplit(database_url).password
+    return unquote(raw_password) if raw_password is not None else None
+
+
+def validate_seed_passwords(
+    consultant_password: str,
+    manager_password: str,
+    *,
+    database_url: str | None = None,
+    reject_dev_defaults: bool = False,
+) -> None:
+    if not consultant_password.strip():
+        raise ValueError("SEED_CONSULTANT_PASSWORD must not be blank.")
+    if not manager_password.strip():
+        raise ValueError("SEED_MANAGER_PASSWORD must not be blank.")
+    if consultant_password == manager_password:
+        raise ValueError("SEED_CONSULTANT_PASSWORD and SEED_MANAGER_PASSWORD must be distinct.")
+    db_password = _extract_database_password(database_url)
+    if db_password and (consultant_password == db_password or manager_password == db_password):
+        raise ValueError(
+            "SEED_CONSULTANT_PASSWORD and SEED_MANAGER_PASSWORD must differ from the "
+            "DATABASE_URL password."
+        )
+    if reject_dev_defaults and (
+        consultant_password == DEFAULT_CONSULTANT_SEED_PASSWORD
+        or manager_password == DEFAULT_MANAGER_SEED_PASSWORD
+    ):
+        raise ValueError(
+            "Non-default SEED_CONSULTANT_PASSWORD and SEED_MANAGER_PASSWORD are required "
+            "when COOKIE_SECURE=true (dev default passwords are not allowed)."
+        )
 
 
 @dataclass(frozen=True)
@@ -47,8 +87,8 @@ class Settings(BaseSettings):
 
     session_secret: str
     cookie_secure: bool = False
-    seed_consultant_password: str = "fabrikam-consultant-dev"
-    seed_manager_password: str = "fabrikam-manager-dev"
+    seed_consultant_password: str = DEFAULT_CONSULTANT_SEED_PASSWORD
+    seed_manager_password: str = DEFAULT_MANAGER_SEED_PASSWORD
     applicationinsights_connection_string: str = ""
 
     def active_ai_config(self) -> ActiveAIConfig:
@@ -68,14 +108,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_seed_passwords(self) -> "Settings":
-        if not self.seed_consultant_password.strip():
-            raise ValueError("SEED_CONSULTANT_PASSWORD must not be blank.")
-        if not self.seed_manager_password.strip():
-            raise ValueError("SEED_MANAGER_PASSWORD must not be blank.")
-        if self.seed_consultant_password == self.seed_manager_password:
-            raise ValueError(
-                "SEED_CONSULTANT_PASSWORD and SEED_MANAGER_PASSWORD must be distinct."
-            )
+        validate_seed_passwords(
+            self.seed_consultant_password,
+            self.seed_manager_password,
+            database_url=self.database_url,
+            reject_dev_defaults=self.cookie_secure,
+        )
         return self
 
     @model_validator(mode="after")

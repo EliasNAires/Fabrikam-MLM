@@ -305,9 +305,10 @@ Configure these in **Settings → Secrets and variables → Actions** for `.gith
 
 ### 7.5 Rotating Account & PostgreSQL Passwords
 
-Normal Backend container startups run `python -m app.services.seed` (insert-only), so updating Key Vault secrets alone never silently overwrites existing user hashes. Rotate credentials explicitly from an authenticated operator terminal:
+Normal Backend container startups run `python -m app.services.seed` (insert-only), so updating Key Vault secrets alone never silently overwrites existing user hashes. When `COOKIE_SECURE=true`, backend configuration also rejects dev default passwords and any password reused across Consultant, Manager, and `DATABASE_URL`. Rotate credentials explicitly from an authenticated operator terminal:
 
 ```bash
+set -euo pipefail
 RG="rg-fabrikam-prod"
 KV_NAME=$(az keyvault list -g "$RG" --query "[0].name" -o tsv)
 BACKEND_APP="fabrikam-backend"
@@ -317,7 +318,19 @@ export SEED_CONSULTANT_PASSWORD="<new-distinct-consultant-password>"
 export SEED_MANAGER_PASSWORD="<new-distinct-manager-password>"
 export POSTGRES_ADMIN_PASSWORD="<new-distinct-postgres-password>"
 
-# 2. Update Key Vault + PostgreSQL via Bicep (pass the currently running image tags!)
+# 2. Preserve existing unchanged Azure OpenAI + session secrets (never pass empty values!)
+#    Requires Key Vault Secrets User on your operator identity (or export them from your local secret store).
+export AZURE_OPENAI_ENDPOINT=$(az containerapp show -g "$RG" -n "$BACKEND_APP" \
+  --query "properties.template.containers[0].env[?name=='AZURE_OPENAI_ENDPOINT'].value | [0]" -o tsv)
+export AZURE_OPENAI_API_KEY=$(az keyvault secret show --vault-name "$KV_NAME" --name "azure-openai-api-key" --query value -o tsv)
+export SESSION_SECRET=$(az keyvault secret show --vault-name "$KV_NAME" --name "session-secret" --query value -o tsv)
+
+for var in AZURE_OPENAI_ENDPOINT AZURE_OPENAI_API_KEY SESSION_SECRET \
+           POSTGRES_ADMIN_PASSWORD SEED_CONSULTANT_PASSWORD SEED_MANAGER_PASSWORD; do
+  : "${!var:?Missing required value for $var}"
+done
+
+# 3. Update Key Vault + PostgreSQL via Bicep (pass the currently running image tags!)
 BACKEND_IMAGE=$(az containerapp show -g "$RG" -n "$BACKEND_APP" --query "properties.template.containers[0].image" -o tsv)
 FRONTEND_IMAGE=$(az containerapp show -g "$RG" -n "fabrikam-frontend" --query "properties.template.containers[0].image" -o tsv)
 
@@ -335,16 +348,16 @@ az deployment group create \
     seedConsultantPassword="$SEED_CONSULTANT_PASSWORD" \
     seedManagerPassword="$SEED_MANAGER_PASSWORD"
 
-# 3. Restart the active Backend revision so Key Vault secret refs reload cleanly
+# 4. Restart the active Backend revision so Key Vault secret refs reload cleanly
 REV=$(az containerapp show -g "$RG" -n "$BACKEND_APP" --query "properties.latestReadyRevisionName" -o tsv)
 az containerapp revision restart -g "$RG" -n "$BACKEND_APP" --revision "$REV"
 
-# 4. Opt-in hash rotation inside the Backend container (updates existing bcrypt rows)
+# 5. Opt-in hash rotation inside the Backend container (updates existing bcrypt rows)
 az containerapp exec \
   -g "$RG" -n "$BACKEND_APP" \
   --command "python -m app.services.seed --reset-passwords"
 
-# 5. Optional cleanup when migrating off the legacy shared secret
+# 6. Optional cleanup when migrating off the legacy shared secret
 az keyvault secret set-attributes --vault-name "$KV_NAME" --name "seed-default-password" --enabled false
 ```
 
