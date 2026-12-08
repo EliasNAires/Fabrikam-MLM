@@ -127,7 +127,9 @@ Classify outline elements into five buckets:
    empty Comments section meant for the consultant to fill in Word) -> emit ONE field
    with `lock: "manual"`, `kind: "single"`, `kind_label: "Filled in by hand"`,
    `default_rule: "leave_blank"`, and `targets` containing each slot anchor with
-   `placeholder` set to the verbatim placeholder text.
+   `placeholder` set to the verbatim placeholder text. `lock: "manual"` is ONLY for
+   consultant commentary/assessment slots; any labeled field whose value can come from a
+   CV (e.g., Nationality, Marital status, Year of birth) is a CV field, never manual.
 5. Generator instructions -> ONLY explicit editorial rules telling how to format or order
    candidate content (e.g., "in chronological order", "most important education in bold").
    Record their exact anchor indices. NEVER classify legal/confidentiality disclaimers or
