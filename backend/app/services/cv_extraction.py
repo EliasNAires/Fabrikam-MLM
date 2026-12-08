@@ -216,6 +216,11 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
             "(e.g., 'H e n r i k   D a h l' -> 'Henrik Dahl') "
             "without altering real spelling or names."
         ),
+        (
+            "- Write open-ended periods with 'Present' as the end (e.g., '2019 – Present'), "
+            "normalizing 'Today', 'Now', 'Current', 'To date' and kerning-garbled variants "
+            "such as 'TO TO DAY'."
+        ),
         "",
         "Fields to extract under `fields`:",
         *field_lines,
