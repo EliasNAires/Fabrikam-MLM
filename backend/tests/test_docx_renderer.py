@@ -81,6 +81,66 @@ def test_manual_placeholder_survives_overlapping_anchors(bypass: str) -> None:
     assert placeholder in [p.text for p in out_doc.paragraphs]
 
 
+def test_missing_list_remove_line_removes_only_matching_heading_and_value() -> None:
+    cases = [
+        (
+            "core_competencies",
+            "Core Competencies",
+            "whole_line",
+            [
+                "Core Competencies",
+                "Enterprise Redesign, Portfolio Governance",
+                "Languages",
+                "English, French",
+            ],
+            ["Languages", "English, French", "Role:\tCFO"],
+        ),
+        (
+            "languages",
+            "Languages",
+            "label_value",
+            ["Languages used across international teams", "Languages:\tEnglish"],
+            ["Languages used across international teams", "Role:\tCFO"],
+        ),
+    ]
+    for key, label, fill_pattern, paragraphs, expected in cases:
+        doc = Document()
+        for text in paragraphs:
+            doc.add_paragraph(text)
+        doc.add_paragraph("Role:\tExample role")
+        schema: dict[str, Any] = {
+            "fields": [
+                {
+                    "key": key,
+                    "label": label,
+                    "kind": "list",
+                    "missing_policy": "remove_line",
+                    "targets": [{"anchor": "p1", "fill_pattern": fill_pattern}],
+                },
+                {
+                    "key": "role",
+                    "label": "Role",
+                    "kind": "single",
+                    "targets": [{"anchor": f"p{len(paragraphs)}", "fill_pattern": "label_value"}],
+                },
+            ],
+        }
+
+        rendered = render_candidate_report(
+            template_docx_bytes=_save_doc(doc),
+            template_schema=schema,
+            extracted_data={"full_name": "Nora Lind", "fields": {key: [], "role": "CFO"}},
+            job_title="CEO",
+            hiring_company="Acme",
+            prepared_by_email="mgr@fabrikam.example",
+            generated_at=datetime(2026, 12, 7, 10, 0, tzinfo=UTC),
+        )
+
+        out_doc = Document(BytesIO(rendered.docx_bytes))
+        assert [p.text for p in out_doc.paragraphs] == expected, key
+        assert rendered.blank_fields == ()
+
+
 def _build_synthetic_template_docx() -> tuple[bytes, dict[str, Any]]:
     """Build a realistic unseen synthetic .docx exercising all 4 fill patterns, headers,
     multi-anchor targets, tables, repeating lists, nested career blocks, locks, and instructions."""

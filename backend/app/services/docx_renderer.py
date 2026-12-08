@@ -700,7 +700,16 @@ def render_candidate_report(
                         before_rank=min_rank,
                     )
                     _schedule_delete(heading)
-                elif section and min_rank is not None:
+                    continue
+                if kind == "list" and min_rank is not None:
+                    # A list shown as its own heading + one value line (e.g. "Core
+                    # Competencies") must lose the heading too, not leave it orphaned.
+                    _schedule_delete(
+                        _find_section_heading_above(
+                            body_paragraphs, section_name=label, before_rank=min_rank
+                        )
+                    )
+                if section and min_rank is not None:
                     prev = section_removed_min_rank.get(section)
                     section_removed_min_rank[section] = (
                         min(prev, min_rank) if prev is not None else min_rank
