@@ -196,7 +196,9 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
         ),
         (
             "- If a requested scalar field is not in the CV, return null. "
-            "If a list or section is not in the CV, return []."
+            "If a list or section is not in the CV, return []. For scanned page images, "
+            "copy only characters you can see printed on the page; never supply a typical "
+            "or sample value (e.g., a placeholder phone number or a marital status)."
         ),
         (
             "- Always extract `full_name`, plus `current_role` and `current_company` "

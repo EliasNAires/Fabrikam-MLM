@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from app.adapters.ai import AIClient
-from app.services.docx_outline import TemplateParseError, extract_docx_outline
+from app.services.docx_outline import DocxOutline, TemplateParseError, extract_docx_outline
 from app.services.template_drafts import (
     DEFAULT_DRAFT_TTL_SECONDS,
     DraftExpiredError,
@@ -734,6 +734,40 @@ async def _call_template_ai(
     return data
 
 
+TEMPLATE_PARSE_MAX_ATTEMPTS = 3
+_PLACEHOLDER_RE = re.compile(r"\[[^\]]+\]")
+
+
+def template_parse_coverage_gaps(outline: DocxOutline, parsed_raw: dict[str, Any]) -> int:
+    """Count structural omissions in one template read (0 = complete).
+
+    A read is incomplete when a paragraph holding a [bracketed placeholder] is not
+    referenced by any field, cover slot, or instruction, or when no candidate-name
+    cover slot was found. Used only to choose between repeated AI reads.
+    """
+    referenced: set[str] = set()
+    for item in parsed_raw.get("cover_metadata") or []:
+        referenced.add(str(item.get("anchor", "")).strip())
+    for raw_field in parsed_raw.get("fields") or []:
+        for target in raw_field.get("targets") or []:
+            referenced.add(str(target.get("anchor", "")).strip())
+            if target.get("label_anchor"):
+                referenced.add(str(target["label_anchor"]).strip())
+        referenced.update(str(a).strip() for a in raw_field.get("extra_example_anchors") or [])
+    for inst in parsed_raw.get("instructions") or []:
+        referenced.update(str(a).strip() for a in inst.get("anchors") or [])
+
+    gaps = sum(
+        1
+        for item in outline.items
+        if _PLACEHOLDER_RE.search(item.text) and item.index not in referenced
+    )
+    kinds = {item.get("kind") for item in parsed_raw.get("cover_metadata") or []}
+    if "candidate_name" not in kinds:
+        gaps += 1
+    return gaps
+
+
 async def parse_and_match_template(
     *,
     docx_bytes: bytes,
@@ -746,13 +780,21 @@ async def parse_and_match_template(
     if not outline.items:
         raise _no_fields_error(file_name)
 
-    parsed_raw = await _call_template_ai(
-        ai_client,
-        call_type="template_parse",
-        instructions=TEMPLATE_PARSE_INSTRUCTIONS,
-        input_text=outline.render_for_prompt(),
-        schema=TEMPLATE_PARSE_JSON_SCHEMA,
-    )
+    parsed_raw: dict[str, Any] = {}
+    best_gaps: int | None = None
+    for _attempt in range(TEMPLATE_PARSE_MAX_ATTEMPTS):
+        candidate = await _call_template_ai(
+            ai_client,
+            call_type="template_parse",
+            instructions=TEMPLATE_PARSE_INSTRUCTIONS,
+            input_text=outline.render_for_prompt(),
+            schema=TEMPLATE_PARSE_JSON_SCHEMA,
+        )
+        gaps = template_parse_coverage_gaps(outline, candidate)
+        if best_gaps is None or gaps < best_gaps:
+            parsed_raw, best_gaps = candidate, gaps
+        if gaps == 0:
+            break
 
     draft_fields = _parse_draft_fields(parsed_raw.get("fields"))
     if not any(f.lock != "manual" for f in draft_fields):

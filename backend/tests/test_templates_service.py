@@ -38,6 +38,12 @@ def _sample_docx() -> bytes:
     return buf.getvalue()
 
 
+@pytest.fixture(autouse=True)
+def _single_template_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests count AI calls for one read; re-reads are covered separately."""
+    monkeypatch.setattr("app.services.templates.TEMPLATE_PARSE_MAX_ATTEMPTS", 1)
+
+
 class RecordingAIClient:
     """Test double at the AI adapter boundary recording every structured call."""
 
