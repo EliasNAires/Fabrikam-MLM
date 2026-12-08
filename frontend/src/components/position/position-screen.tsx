@@ -3,7 +3,7 @@
 import { Briefcase, RefreshCw, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { Dropzone } from "@/components/dropzone";
@@ -30,12 +30,14 @@ import {
   batchReducer,
   batchSummary,
   emptyBatch,
+  formatUndecidedParts,
   hasUnsavedWork,
   isBatchItemInProgress,
   type BatchItem,
 } from "@/lib/batch";
 import { plural } from "@/lib/format";
 import {
+  ConflictError,
   deleteCandidate,
   deletePosition,
   downloadCandidateReport,
@@ -90,13 +92,7 @@ function buildBatchLeaveCopy(
     summary.ready > 0
       ? `The ${plural(summary.ready, "report")} that ${summary.ready === 1 ? "is" : "are"} ready ${summary.ready === 1 ? "is" : "are"} saved. `
       : "";
-  const breakdown = [
-    summary.notCv > 0 && `${summary.notCv} not a CV`,
-    summary.nonEnglish > 0 && `${summary.nonEnglish} not in English`,
-    summary.failed > 0 && `${summary.failed} failed`,
-  ]
-    .filter(Boolean)
-    .join(", ");
+  const breakdown = formatUndecidedParts(summary).join(", ");
 
   return {
     title: `Leave without deciding on ${plural(undecided, "file")}?`,
@@ -216,32 +212,49 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     wasBatchActiveRef.current = batchActive;
   }, [batchActive, batch.discardedCount, summary.ready]);
 
+  const closeOverlaysForLeave = useCallback(() => {
+    setOpenId(null);
+    setConfirmingRegenAll(false);
+    setDeletingPosition(false);
+    setCandidateToDelete(null);
+  }, []);
+
   const leaveGuard = useLeaveGuard({
-    when: batchActive && !expired,
+    when: batchActive && !expired && !isNotFound,
     copy: buildBatchLeaveCopy(uploadingCount, summary),
+    onOpen: closeOverlaysForLeave,
   });
 
   // The regeneration panel lists this tab's regenerations plus any running on the Position,
   // and closes once every report in it has finished.
-  const inPanel = position?.candidates.filter((c) => regenIds.includes(c.id) || isBusy(c)) ?? [];
-  const regenerating = inPanel.some(isBusy) ? inPanel : [];
-  const lastRegenRef = useRef<{ count: number; version: number } | null>(null);
+  const regenerating = useMemo(() => {
+    const inPanel = position?.candidates.filter((c) => regenIds.includes(c.id) || isBusy(c)) ?? [];
+    return inPanel.some(isBusy) ? inPanel : [];
+  }, [position, regenIds]);
+  const lastRegenRef = useRef<{ ids: string[]; version: number } | null>(null);
   useEffect(() => {
-    if (regenerating.length > 0 && position) {
+    if (!position) return;
+    if (regenerating.length > 0) {
+      const mergedIds = lastRegenRef.current
+        ? [...new Set([...lastRegenRef.current.ids, ...regenerating.map((c) => c.id)])]
+        : regenerating.map((c) => c.id);
       lastRegenRef.current = {
-        count: regenerating.length,
+        ids: mergedIds,
         version: position.activeTemplateVersion,
       };
       return;
     }
-    if (lastRegenRef.current && regenerating.length === 0) {
-      const { count, version } = lastRegenRef.current;
+    if (lastRegenRef.current) {
+      const { ids, version } = lastRegenRef.current;
       lastRegenRef.current = null;
-      if (version > 0) {
-        toast.success(`${plural(count, "report")} regenerated with v${version}`);
+      const succeededCount = position.candidates.filter(
+        (c) => ids.includes(c.id) && c.status === "ready",
+      ).length;
+      if (succeededCount > 0 && version > 0) {
+        toast.success(`${plural(succeededCount, "report")} regenerated with v${version}`);
       }
     }
-  }, [regenerating.length, position]);
+  }, [regenerating, position]);
 
   if (loadError) {
     if (isNotFound) {
@@ -249,6 +262,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     }
     return (
       <AppShell breadcrumbs={[{ label: "Positions", href: "/" }, { label: "Position" }]}>
+        <LeaveGuardDialog {...leaveGuard} />
         <EmptyState
           icon={TriangleAlert}
           iconTone="danger"
@@ -329,7 +343,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   const regenerate = async (
     candidatesToRegen: CandidateRow[],
     onError: (message: string | null) => void = setActionError,
-    options?: { bulk?: boolean; all?: boolean },
+    options?: { bulk?: boolean; all?: boolean; conflictMessage?: string },
   ): Promise<boolean> => {
     onError(null);
     const ids = candidatesToRegen.map((c) => c.id);
@@ -341,7 +355,11 @@ export function PositionScreen({ positionId }: { positionId: string }) {
       return true;
     } catch (error) {
       setRegenIds((current) => current.filter((id) => !ids.includes(id)));
-      onError(reportError(error));
+      const message =
+        options?.conflictMessage && error instanceof ConflictError
+          ? options.conflictMessage
+          : reportError(error);
+      onError(message);
       return false;
     }
   };
@@ -407,7 +425,10 @@ export function PositionScreen({ positionId }: { positionId: string }) {
 
   const regenerateSelected = async () => {
     if (selectedCandidates.length === 0) return;
-    const ok = await regenerate(selectedCandidates, setBulkError, { bulk: true });
+    const ok = await regenerate(selectedCandidates, setBulkError, {
+      bulk: true,
+      conflictMessage: "Wait for the current regeneration to finish.",
+    });
     if (ok) clearSelection();
   };
 

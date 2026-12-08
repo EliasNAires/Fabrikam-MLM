@@ -108,6 +108,15 @@ export function batchSummary(state: BatchState) {
   };
 }
 
+/** Shared breakdown labels for undecided files (used by BatchPanel tally and LeaveGuardDialog). */
+export function formatUndecidedParts(summary: ReturnType<typeof batchSummary>): string[] {
+  return [
+    summary.notCv > 0 && `${summary.notCv} not a CV`,
+    summary.nonEnglish > 0 && `${summary.nonEnglish} not in English`,
+    summary.failed > 0 && `${summary.failed} failed`,
+  ].filter((part): part is string => Boolean(part));
+}
+
 /** Drives the leave guard and whether the batch panel stays open. */
 export function hasUnsavedWork(state: BatchState): boolean {
   return state.items.some((item) => isBatchItemInProgress(item) || needsDecision(item));

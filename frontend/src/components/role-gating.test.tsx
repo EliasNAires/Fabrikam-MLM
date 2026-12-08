@@ -104,12 +104,15 @@ describe("role-gated position menu", () => {
   it("shows Regenerate all reports for both roles and Delete position for managers only", async () => {
     const user = userEvent.setup();
     const { rerender } = render(
-      <PositionMenu
-        role="consultant"
-        canRegenerateAny
-        onRegenerateAllPrompt={vi.fn()}
-        onDelete={vi.fn()}
-      />,
+      <TooltipProvider>
+        <PositionMenu
+          role="consultant"
+          hasCandidates
+          regenerating={false}
+          onRegenerateAllPrompt={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </TooltipProvider>,
     );
     await user.click(screen.getByRole("button", { name: /more position actions/i }));
     expect(await screen.findByRole("menuitem", { name: /regenerate all reports/i })).toBeInTheDocument();
@@ -117,12 +120,15 @@ describe("role-gated position menu", () => {
     await user.keyboard("{Escape}");
 
     rerender(
-      <PositionMenu
-        role="manager"
-        canRegenerateAny
-        onRegenerateAllPrompt={vi.fn()}
-        onDelete={vi.fn()}
-      />,
+      <TooltipProvider>
+        <PositionMenu
+          role="manager"
+          hasCandidates
+          regenerating={false}
+          onRegenerateAllPrompt={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </TooltipProvider>,
     );
     await user.click(screen.getByRole("button", { name: /more position actions/i }));
     expect(await screen.findByRole("menuitem", { name: /regenerate all reports/i })).toBeInTheDocument();

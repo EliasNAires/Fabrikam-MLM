@@ -6,7 +6,7 @@ import { StatusBadge } from "@/components/kit";
 import { ProcessingSteps } from "@/components/processing-steps";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { batchSummary, rowsToShow, type BatchItem, type BatchState } from "@/lib/batch";
+import { batchSummary, formatUndecidedParts, rowsToShow, type BatchItem, type BatchState } from "@/lib/batch";
 import { formatFileSize, plural } from "@/lib/format";
 import { jobStatusView } from "@/lib/status";
 
@@ -29,9 +29,7 @@ export function BatchPanel({ batch, onOpenCandidate, onResend, onDiscard, onDisc
   const toDecide = summary.flagged + summary.failed;
   const finishedTally = [
     summary.ready > 0 && `${summary.ready} ready`,
-    summary.notCv > 0 && `${summary.notCv} not a CV`,
-    summary.nonEnglish > 0 && `${summary.nonEnglish} not in English`,
-    summary.failed > 0 && `${summary.failed} failed`,
+    ...formatUndecidedParts(summary),
   ]
     .filter(Boolean)
     .join(" · ");

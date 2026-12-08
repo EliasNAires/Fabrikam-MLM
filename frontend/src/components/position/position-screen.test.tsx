@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PositionScreen } from "./position-screen";
 import type { PositionEvent } from "@/lib/data";
-import { NotFoundError } from "@/lib/data";
+import { ConflictError, NotFoundError } from "@/lib/data";
 import type { CandidateRow, PositionDetail, User } from "@/lib/types";
 
 const consultantUser: User = {
@@ -862,8 +862,8 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
       ),
     );
 
-    // 409 busy error on Regenerate selected stays inline in the bar and keeps selection
-    mocks.regenerateReports.mockRejectedValueOnce(new Error("Wait for the current regeneration to finish."));
+    // 409 busy error on Regenerate selected maps ConflictError to §1.2 copy inline in the bar and keeps selection
+    mocks.regenerateReports.mockRejectedValueOnce(new ConflictError("This report is already regenerating."));
     await user.click(within(toolbar).getByRole("button", { name: /regenerate selected/i }));
     expect(
       await within(toolbar).findByText("Wait for the current regeneration to finish."),
@@ -990,5 +990,47 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     const signOutDialog = await screen.findByRole("alertdialog");
     await user.click(within(signOutDialog).getByRole("button", { name: "Leave anyway" }));
     expect(mockSignOut).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not emit a regeneration success toast when all regenerating reports fail", async () => {
+    const toastSuccessSpy = vi.spyOn(toast, "success");
+    let emitEvent: ((ev: PositionEvent) => void) | null = null;
+    mocks.subscribeToPosition.mockImplementation((_id: string, onEvent: (ev: PositionEvent) => void) => {
+      emitEvent = onEvent;
+      return () => {};
+    });
+
+    const cand = baseCandidate({ id: "cand-1", fullName: "Ana Pereira", status: "ready", templateVersion: 4 });
+    mocks.getPosition
+      .mockResolvedValueOnce(basePosition({ activeTemplateVersion: 4, candidateCount: 1, readyCount: 1, candidates: [cand] }))
+      .mockResolvedValue(
+        basePosition({
+          activeTemplateVersion: 4,
+          candidateCount: 1,
+          readyCount: 0,
+          candidates: [{ ...cand, status: "failed" }],
+        }),
+      );
+
+    render(
+      <TooltipProvider>
+        <PositionScreen positionId="pos-1" />
+      </TooltipProvider>,
+    );
+    await screen.findByText("Ana Pereira");
+
+    act(() => {
+      emitEvent?.({ type: "report", candidateId: "cand-1", status: "extracting" });
+    });
+    expect(screen.getByRole("region", { name: "Regenerating reports" })).toBeInTheDocument();
+
+    act(() => {
+      emitEvent?.({ type: "report", candidateId: "cand-1", status: "failed" });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Regenerating reports" })).not.toBeInTheDocument(),
+    );
+    expect(toastSuccessSpy).not.toHaveBeenCalled();
+    toastSuccessSpy.mockRestore();
   });
 });

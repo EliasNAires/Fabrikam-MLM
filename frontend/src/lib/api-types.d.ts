@@ -1163,7 +1163,9 @@ export interface operations {
     };
     download_position_reports_zip_api_positions__position_id__reports_zip_get: {
         parameters: {
-            query?: never;
+            query?: {
+                candidate_ids?: string[] | null;
+            };
             header?: never;
             path: {
                 position_id: string;

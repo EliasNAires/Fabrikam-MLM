@@ -28,6 +28,13 @@ export class NotFoundError extends Error {
   }
 }
 
+/** The API answered 409 Conflict (e.g. a regeneration is already running). */
+export class ConflictError extends Error {
+  constructor(message = "Action conflicted with an in-progress operation.") {
+    super(message);
+  }
+}
+
 export type TemplateParseErrorCode = "not_docx" | "unreadable" | "no_fields";
 
 /** The uploaded .docx could not be parsed; the active template is unchanged. */
@@ -209,7 +216,11 @@ function assertAuthenticated(response: Response): void {
 function assertOk(response: Response, error: unknown, fallback: string): void {
   assertAuthenticated(response);
   if (!response.ok) {
-    throw new Error(extractErrorMessage(error, fallback));
+    const message = extractErrorMessage(error, fallback);
+    if (response.status === 409) {
+      throw new ConflictError(message);
+    }
+    throw new Error(message);
   }
 }
 

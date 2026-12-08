@@ -31,44 +31,61 @@ export function guardNavigation(proceed: () => void): void {
  * - Native `beforeunload` fallback for tab close / reload / typed URLs
  * - Capture-phase link interception for in-app `<Link>` / `<a>` clicks
  * - Active guard registry for imperative actions like Sign out
- * - `popstate` listener that re-pushes the current URL while the dialog is open
+ * - Capture-phase `popstate` listener that stops Next's bubble-phase listener and restores
+ *   the guarded history state + URL while the confirmation dialog is open
  */
-export function useLeaveGuard({ when, copy }: { when: boolean; copy: LeaveGuardCopy }) {
+export function useLeaveGuard({
+  when,
+  copy,
+  onOpen,
+}: {
+  when: boolean;
+  copy: LeaveGuardCopy;
+  /** Optional hook called right before the dialog opens (e.g. close an open sheet so dialogs never stack). */
+  onOpen?: () => void;
+}) {
   const router = useRouter();
+  const routerRef = useRef(router);
+  useEffect(() => {
+    routerRef.current = router;
+  }, [router]);
   const pathname = usePathname();
-  const [open, setOpen] = useState(false);
-  const pendingActionRef = useRef<(() => void) | null>(null);
+  const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
   const leavingRef = useRef(false);
-  const currentUrlRef = useRef<string>("");
+  const guardedUrlRef = useRef<string>("");
+  const guardedHistoryStateRef = useRef<unknown>(null);
+  const onOpenRef = useRef(onOpen);
+  useEffect(() => {
+    onOpenRef.current = onOpen;
+  }, [onOpen]);
 
   const requestLeave = useCallback((proceed: () => void) => {
-    pendingActionRef.current = proceed;
-    setOpen(true);
+    onOpenRef.current?.();
+    setPendingAction(() => proceed);
   }, []);
 
   const stay = useCallback(() => {
-    pendingActionRef.current = null;
-    setOpen(false);
+    setPendingAction(null);
   }, []);
 
   const leave = useCallback(() => {
-    const proceed = pendingActionRef.current;
-    pendingActionRef.current = null;
+    const proceed = pendingAction;
+    setPendingAction(null);
+    if (!proceed) return;
     leavingRef.current = true;
     activeGuardTrigger = null;
-    setOpen(false);
-    proceed?.();
-  }, []);
+    proceed();
+  }, [pendingAction]);
 
   useEffect(() => {
     if (!when) {
-      pendingActionRef.current = null;
       leavingRef.current = false;
       return;
     }
 
     leavingRef.current = false;
-    currentUrlRef.current = window.location.href;
+    guardedUrlRef.current = window.location.href;
+    guardedHistoryStateRef.current = window.history.state;
     activeGuardTrigger = requestLeave;
 
     const warnOnUnload = (event: BeforeUnloadEvent) => {
@@ -86,7 +103,11 @@ export function useLeaveGuard({ when, copy }: { when: boolean; copy: LeaveGuardC
       const href = link.getAttribute("href");
       if (!href || href.startsWith("#")) return;
       // Same-route click does not leave the current screen.
-      if (link.origin === window.location.origin && link.pathname === pathname && link.search === window.location.search) {
+      if (
+        link.origin === window.location.origin &&
+        link.pathname === pathname &&
+        link.search === window.location.search
+      ) {
         return;
       }
 
@@ -94,16 +115,19 @@ export function useLeaveGuard({ when, copy }: { when: boolean; copy: LeaveGuardC
       event.stopPropagation();
       requestLeave(() => {
         if (link.origin === window.location.origin) {
-          router.push(`${link.pathname}${link.search}${link.hash}`);
+          routerRef.current.push(`${link.pathname}${link.search}${link.hash}`);
         } else {
           window.location.assign(link.href);
         }
       });
     };
 
-    const interceptPopState = () => {
+    // Capture phase runs before Next.js App Router's bubble-phase popstate listener,
+    // keeping the guarded screen mounted while the user decides.
+    const interceptPopState = (event: PopStateEvent) => {
       if (leavingRef.current) return;
-      window.history.pushState(null, "", currentUrlRef.current);
+      event.stopImmediatePropagation();
+      window.history.pushState(guardedHistoryStateRef.current, "", guardedUrlRef.current);
       requestLeave(() => {
         window.history.back();
       });
@@ -111,7 +135,7 @@ export function useLeaveGuard({ when, copy }: { when: boolean; copy: LeaveGuardC
 
     window.addEventListener("beforeunload", warnOnUnload);
     document.addEventListener("click", interceptLinkClick, true);
-    window.addEventListener("popstate", interceptPopState);
+    window.addEventListener("popstate", interceptPopState, true);
 
     return () => {
       if (activeGuardTrigger === requestLeave) {
@@ -119,9 +143,10 @@ export function useLeaveGuard({ when, copy }: { when: boolean; copy: LeaveGuardC
       }
       window.removeEventListener("beforeunload", warnOnUnload);
       document.removeEventListener("click", interceptLinkClick, true);
-      window.removeEventListener("popstate", interceptPopState);
+      window.removeEventListener("popstate", interceptPopState, true);
+      setPendingAction(null);
     };
-  }, [when, requestLeave, router, pathname]);
+  }, [when, requestLeave, pathname]);
 
-  return { open: when && open, copy, onStay: stay, onLeave: leave };
+  return { open: when && pendingAction !== null, copy, onStay: stay, onLeave: leave };
 }

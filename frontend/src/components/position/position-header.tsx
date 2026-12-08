@@ -128,7 +128,8 @@ export function PositionHeader({
         {picker.input}
         <PositionMenu
           role={role}
-          canRegenerateAny={position.candidates.length > 0 && !regenerating}
+          hasCandidates={position.candidates.length > 0}
+          regenerating={regenerating}
           onRegenerateAllPrompt={onRegenerateAllPrompt}
           onDelete={onDelete}
         />
@@ -140,15 +141,31 @@ export function PositionHeader({
 /** Position ⋯ menu: Regenerate all reports… for both roles; Delete position… for Managers only. */
 export function PositionMenu({
   role,
-  canRegenerateAny,
+  hasCandidates,
+  regenerating,
   onRegenerateAllPrompt,
   onDelete,
 }: {
   role: Role;
-  canRegenerateAny: boolean;
+  hasCandidates: boolean;
+  regenerating: boolean;
   onRegenerateAllPrompt: () => void;
   onDelete: () => void;
 }) {
+  const canRegenerateAny = hasCandidates && !regenerating;
+  const disabledTooltip = regenerating
+    ? "Wait for the current regeneration to finish."
+    : !hasCandidates
+      ? "No reports to regenerate yet."
+      : null;
+
+  const regenerateMenuItem = (
+    <DropdownMenuItem disabled={!canRegenerateAny} onSelect={onRegenerateAllPrompt}>
+      <RefreshCw className="text-subtle-foreground" strokeWidth={1.8} />
+      Regenerate all reports…
+    </DropdownMenuItem>
+  );
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -157,10 +174,16 @@ export function PositionMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuItem disabled={!canRegenerateAny} onSelect={onRegenerateAllPrompt}>
-          <RefreshCw className="text-subtle-foreground" strokeWidth={1.8} />
-          Regenerate all reports…
-        </DropdownMenuItem>
+        {disabledTooltip ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <div>{regenerateMenuItem}</div>
+            </TooltipTrigger>
+            <TooltipContent>{disabledTooltip}</TooltipContent>
+          </Tooltip>
+        ) : (
+          regenerateMenuItem
+        )}
         {role === "manager" && (
           <>
             <DropdownMenuSeparator />
