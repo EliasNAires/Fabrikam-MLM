@@ -33,7 +33,7 @@ sequenceDiagram
     API->>API: Store {docx_bytes, schema, expires_at} in RAM (draft_id)
     API-->>UI: 200 OK (draft_id + fields/instructions + match_kind tags)
 
-    Note over M,UI: beforeunload guard active · Zero DB/Blob writes yet
+    Note over M,UI: Leave guard active · Zero DB/Blob writes yet
 
     alt Manager Cancels
         M->>UI: Click Cancel
@@ -74,16 +74,18 @@ Every paragraph or table cell in an uploaded `.docx` falls into one of five buck
 1. **Untouched Boilerplate** (logos, `"CONFIDENTIAL"`, disclaimers) — omitted from `TEMPLATE.schema`; renderer never mutates it.
 2. **Cover / Header Metadata** (`Candidate Name` on cover/header, `Job Title`, `Hiring Company` including inline confidentiality notices, `Date`, `Prepared by`) — auto-filled at generation time; `date_format` (e.g., `2 November 2026` vs. `March 2025`, or `null` when no example date is present) is stored in `TEMPLATE.schema`.
 3. **CV Field** (scalar fields and repeating/nested list sections) — extracted from candidate CVs and populated using XML node cloning for lists. Each logical CV field stores a non-empty `targets[]` list of `{anchor, label_anchor, fill_pattern, placeholder}` entries so repeated occurrences of the same logical field (for example, `Email` or `Current Position` appearing in both a summary block and a details table) group under a single field entry and populate every placement, while distinct labeled fields stay separate. Extra example rows in lists are recorded in `extra_example_anchors` for deletion at render time.
-4. **Manual Slot (`lock: "manual"`)** (e.g., `[Write your comments on the candidate here.]`) — skipped during CV extraction, locked in Review UI, kept verbatim in Word, and excluded from `REPORT.blank_fields`.
-5. **Generator Instruction** (e.g., *"oldest-first chronological order"*, *"bold the main degree"*; applied by the extraction model, only bolding has a dedicated renderer effect today) — saved as template-scoped rules for this version only, alongside their XML paragraph indices so the renderer strips them from the final report.
+4. **Manual Slot (`lock: "manual"`)** — strictly reserved for hand-filled consultant commentary slots (e.g., `[Write your comments on the candidate here.]`), never personal CV fields like `Nationality` or `Marital status`. Skipped during CV extraction, locked in Review UI, kept verbatim in Word, and excluded from `REPORT.blank_fields`.
+5. **Generator Instruction** (e.g., *"oldest-first chronological order"*, *"bold the main degree"*) — saved as template-scoped rules for this version only, alongside their XML paragraph indices so the renderer strips them from the final report. Today, bolding maps to a dedicated renderer effect (`is_primary`), while ordering instructions are applied by the extraction model.
 
-### 2.3 Field Locks & Missing-Field Policies
+### 2.3 Field Locks & Smart Defaults
 
 | Lock Type | Review UI Control | AI Extraction | Word Rendering (if missing) | Counted in `blank_fields`? |
 | :--- | :--- | :--- | :--- | :--- |
-| `lock: null` (Unlocked) | Manager toggles `Keep blank` / `Remove line` | Extracted from CV | Keeps blank line or removes line cleanly | Only if `leave_blank` |
+| `lock: null` (Unlocked) | Manager toggles `Keep blank` / `Remove line` (or `Keep section` / `Remove section`) | Extracted from CV | Keeps blank line or removes line/section cleanly | Only if `leave_blank` |
 | `lock: "contact"` | Locked (`Always kept`) | Extracted from CV | Always kept blank in Word | Yes |
 | `lock: "manual"` | Locked (`Always kept`) | Skipped | Placeholder kept verbatim for Word | No |
+
+*Smart defaults at parse time:* Core sections (`Education`, `Professional Career` / `Experience`) default to `leave_blank` so they are never silently dropped, while multi-value optional list sections (`Languages`, `Courses`, `Core Competencies`, `Skills`) parse as lists and default to removable when empty. Managers can override any unlocked rule on Review & Confirm.
 
 ---
 
@@ -116,8 +118,9 @@ flowchart LR
 
 * **In-memory draft store:** Holds `{draft_id, docx_bytes, file_name, parsed_schema, uploaded_by, expires_at}` in FastAPI RAM with a **30-minute TTL**.
 * **Ownership & expiry:** Only the Manager who uploaded `draft_id` can confirm or cancel it. Confirming an expired draft returns `404`/`410` so the UI prompts a fresh upload.
-* **Consistent Template Reading:** After each AI read, a structural check counts `[bracketed]` placeholder paragraphs that no field, cover slot or instruction references, plus a missing candidate-name cover slot. An incomplete read is repeated (up to 3 sequential reads, so the 10k quota is never hit in parallel) and the most complete read is kept. Sections are matched by meaning, not heading text: any work-history section with an employer + role prototype is `section_nested` (e.g., *Experience*), and person placeholders such as `[Subject]` are the candidate-name cover slot.
-* **Dismiss + Undo & Multi-Place Visibility:** On the Review & Confirm screen, detected fields, manual slots, and generator instructions are displayed in separate groups. Fields that fill multiple locations in the `.docx` display a subtle placement count (e.g., `Single value · 2 places`) so the Manager can verify repeated placements were grouped intentionally. Managers can **Dismiss** any falsely detected item (with **Undo** before Confirm); dismissed items—including all of their XML `targets`—are omitted from `TEMPLATE.schema` and remain untouched boilerplate in Word. Confirm stays disabled if zero CV fields remain.
+* **Consistent Template Reading:** After each AI read, a structural check counts `[bracketed]` placeholder paragraphs that no field, cover slot, or instruction references, plus whether the candidate-name cover slot is missing. If anything was skipped, the backend repeats the read sequentially (up to 3 reads, keeping the 10k TPM quota safe from parallel spikes) and keeps the most complete result. Sections and cover slots are matched by meaning rather than exact heading text (e.g., *Experience* → nested career, *Qualifications* → education, `[Subject]` → candidate-name cover slot).
+* **Dismiss + Undo & Multi-Place Visibility:** On the Review & Confirm screen, detected fields, manual slots, and generator instructions are displayed in separate groups. Fields that fill multiple locations in the `.docx` show a placement count (e.g., `Single value · 2 places`) so the Manager can verify repeated placements were grouped intentionally. Managers can **Dismiss** any falsely detected item (with **Undo** before Confirm); dismissed items—including all of their XML `targets`—are omitted from `TEMPLATE.schema` and remain untouched boilerplate in Word. Confirm stays disabled if zero CV fields remain.
+* **Leave Guard:** While an unconfirmed draft is open, a custom in-app leave confirmation modal (with a native `beforeunload` fallback for tab close/reload) warns before navigating away.
 * **Write ordering on Confirm:** Upload `.docx` to Azure Blob Storage (`templates/{template_id}.docx`) *before* committing the PostgreSQL transaction (cleaning up the blob if the DB commit fails).
 
 ---
@@ -134,4 +137,4 @@ flowchart LR
 
 1. **Track 1 — Automated Tests (`MOCK_AI=true`):** Deterministic mock parser behind the AI provider boundary (also enforced in API test fixtures regardless of local `.env`) so `uv run pytest`, `uv run ruff check`, `npm test`, `npm run lint`, and `npm run build` run real `python-docx` validation and outline extraction while testing multi-anchor grouping, draft lifecycle, Dismiss, locks, atomic switching, and `403` role boundaries with zero network calls.
 2. **Track 2 — Live Sanity Check (`MOCK_AI=false`):** Executed via `AI_PROFILE=personal` (mirroring the provisioned `gpt-5.1-2025-11-13` snapshot to protect the 10k TPM quota) or `AI_PROFILE=azure` against Fabrikam's template versions plus unseen repeated-field templates, verifying cover/header and field `targets[]` anchors, `Marital status` → `Family status` matching, `contact`/`manual` locks, `date_format`, multi-anchor grouping, and instruction stripping.
-3. **Track 3 — Post-Deploy Calibration & Precision Benchmark** *(done in Task 8: 96–100% field-read accuracy on unseen synthetic templates, 174/175 on the two Fabrikam templates — see [`pipeline-calibration.md`](pipeline-calibration.md) §4b)*: Evaluate parser precision/recall against synthetic unseen `.docx` templates (varied layouts, renamed labels, ambiguous boilerplate vs. instructions) to tune prompts and confidence cut-offs.
+3. **Track 3 — Post-Deploy Calibration & Precision Benchmark:** Completed across unseen synthetic templates (**96–100%** field anchor accuracy) and both real Fabrikam templates (**174 / 175** fields read correctly; see [`pipeline-calibration.md`](pipeline-calibration.md)). Missing-field keep/remove defaults on optional fields can still vary slightly between reads, reinforcing Manager review on Review & Confirm.
