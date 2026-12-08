@@ -27,7 +27,7 @@ flowchart TB
 
         PG[("PostgreSQL Flexible Server<br/>Standard_B1ms · Postgres 16<br/>TLS ssl=require")]
         Blob[("Azure Blob Storage<br/>Standard_LRS · Private Container<br/>fabrikam-files")]
-        KV["Azure Key Vault (RBAC)<br/>AZURE_OPENAI_API_KEY<br/>DATABASE_URL · SESSION_SECRET<br/>SEED_DEFAULT_PASSWORD"]
+        KV["Azure Key Vault (RBAC)<br/>AZURE_OPENAI_API_KEY · DATABASE_URL<br/>SESSION_SECRET · SEED_CONSULTANT_PASSWORD<br/>SEED_MANAGER_PASSWORD"]
         LAW["Log Analytics Workspace<br/>+ Application Insights"]
     end
 
@@ -70,7 +70,7 @@ sequenceDiagram
     BE->>ACR: Authenticate with UAMI (AcrPull)
     ACR-->>BE: Pull immutable backend:<sha> image
     BE->>KV: Resolve Secret Refs with UAMI (Key Vault Secrets User)
-    KV-->>BE: Inject AZURE_OPENAI_API_KEY, DATABASE_URL, SESSION_SECRET, SEED_DEFAULT_PASSWORD into RAM
+    KV-->>BE: Inject AZURE_OPENAI_API_KEY, DATABASE_URL, SESSION_SECRET, SEED_CONSULTANT_PASSWORD, SEED_MANAGER_PASSWORD into RAM
 
     Note over BE,AOAI: Flow B — Runtime (Consultant Uploads CV)
     BE->>AOAI: HTTPS /responses (store: false) using key from RAM
@@ -81,7 +81,7 @@ sequenceDiagram
   * **Frontend UAMI:** `AcrPull` only. Zero access to Key Vault, Blob Storage, PostgreSQL, or Azure OpenAI.
   * **Backend UAMI:** `AcrPull`, `Key Vault Secrets User`, and `Storage Blob Data Contributor`.
 * **Zero Static Registry or Storage Keys:** ACR keeps `adminUserEnabled: false`, and Blob Storage is accessed passwordlessly via `DefaultAzureCredential` (`AZURE_STORAGE_ACCOUNT_URL`).
-* **Key Vault Secret Hygiene:** `AZURE_OPENAI_API_KEY`, PostgreSQL credentials (assembled into `DATABASE_URL` with `ssl=require`), `SESSION_SECRET`, and a non-default `SEED_DEFAULT_PASSWORD` are passed into Bicep as `@secure()` parameters from the operator's terminal and stored directly in RBAC-enabled Key Vault (`enableRbacAuthorization: true`)—never committed to Git or exposed in client bundles. If the very first revision encounters a transient 30–60s Key Vault RBAC propagation `403`, waiting 60 seconds and re-running the idempotent deploy resolves it.
+* **Key Vault Secret Hygiene:** `AZURE_OPENAI_API_KEY`, PostgreSQL credentials (assembled into `DATABASE_URL` with `ssl=require`), `SESSION_SECRET`, `SEED_CONSULTANT_PASSWORD`, and `SEED_MANAGER_PASSWORD` are passed into Bicep as `@secure()` parameters from the operator's terminal and stored directly in RBAC-enabled Key Vault (`enableRbacAuthorization: true`)—never committed to Git or exposed in client bundles. Consultant, Manager, and PostgreSQL admin credentials must be three distinct secrets (never reused across roles or infrastructure). If the very first revision encounters a transient 30–60s Key Vault RBAC propagation `403`, waiting 60 seconds and re-running the idempotent deploy resolves it.
 
 ---
 
@@ -92,7 +92,7 @@ sequenceDiagram
   * `frontend/Dockerfile`: Builds Next.js with `output: 'standalone'` into a minimal Node runner that reads `BACKEND_URL` strictly at runtime (never `NEXT_PUBLIC_`).
 * **Idempotent Startup Bootstrap:** On Backend container start, `entrypoint.sh` executes:
   1. `alembic upgrade head` (applies schema migrations idempotently)
-  2. `python -m app.services.seed` (seeds Consultant and Manager accounts if absent)
+  2. `python -m app.services.seed` (strictly insert-only: seeds missing Consultant and Manager accounts with their distinct role passwords without overwriting existing hashes on restart)
   3. Conditional local Azurite container bootstrap (`ensure_container_exists`) when `AZURE_STORAGE_CONNECTION_STRING` is non-empty (e.g., `compose.prod.yaml`; skipped in Azure, where Bicep pre-provisions `fabrikam-files` and Backend authenticates via UAMI)
   4. `uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --no-access-log --no-server-header` (structured JSON request logs are emitted by FastAPI's ASGI middleware while skipping `/api/health` noise and hiding the server banner)
   Azure Container Apps Startup and Liveness probes on the Backend check `/api/health` (`SELECT 1` on PostgreSQL + read-only Blob container verification via `get_container_properties()`) before shifting traffic to a new revision.
@@ -192,9 +192,10 @@ az group create --name "$RG" --location "$LOCATION"
 # Set @secure() values in your local shell (never commit to Git)
 export AZURE_OPENAI_ENDPOINT="https://<your-resource>.openai.azure.com/openai/v1/"
 export AZURE_OPENAI_API_KEY="<your-azure-openai-api-key>"
-export POSTGRES_ADMIN_PASSWORD="<strong-postgres-password>"
+export POSTGRES_ADMIN_PASSWORD="<strong-distinct-postgres-password>"
 export SESSION_SECRET="$(openssl rand -hex 32)"
-export SEED_DEFAULT_PASSWORD="<non-default-demo-password>"
+export SEED_CONSULTANT_PASSWORD="<strong-distinct-consultant-password>"
+export SEED_MANAGER_PASSWORD="<strong-distinct-manager-password>"
 
 # Pass 1: Core infrastructure, ACR, UAMIs, RBAC, Key Vault, DB, Storage, Monitoring
 az deployment group create \
@@ -207,7 +208,8 @@ az deployment group create \
     azureOpenAiApiKey="$AZURE_OPENAI_API_KEY" \
     postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" \
     sessionSecret="$SESSION_SECRET" \
-    seedDefaultPassword="$SEED_DEFAULT_PASSWORD"
+    seedConsultantPassword="$SEED_CONSULTANT_PASSWORD" \
+    seedManagerPassword="$SEED_MANAGER_PASSWORD"
 
 ACR_NAME=$(az deployment group show -g "$RG" -n main --query properties.outputs.acrName.value -o tsv)
 ACR_LOGIN_SERVER=$(az deployment group show -g "$RG" -n main --query properties.outputs.acrLoginServer.value -o tsv)
@@ -233,7 +235,8 @@ az deployment group create \
     azureOpenAiApiKey="$AZURE_OPENAI_API_KEY" \
     postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" \
     sessionSecret="$SESSION_SECRET" \
-    seedDefaultPassword="$SEED_DEFAULT_PASSWORD"
+    seedConsultantPassword="$SEED_CONSULTANT_PASSWORD" \
+    seedManagerPassword="$SEED_MANAGER_PASSWORD"
 ```
 
 > **Key Vault RBAC Propagation Note:** If the very first Backend revision hits a transient 30–60 second `403 Forbidden` while Azure propagates the Backend UAMI's `Key Vault Secrets User` role, wait 60 seconds and re-run the idempotent Pass 2 `az deployment group create` command.
@@ -299,3 +302,50 @@ Configure these in **Settings → Secrets and variables → Actions** for `.gith
 | **Variable** | `AZURE_BACKEND_APP_NAME` | Bicep output `backendAppName` (e.g., `fabrikam-backend`) |
 | **Variable** | `AZURE_FRONTEND_APP_NAME` | Bicep output `frontendAppName` (e.g., `fabrikam-frontend`) |
 | **Variable** | `AZURE_FRONTEND_FQDN` | Bicep output `frontendPublicFqdn` |
+
+### 7.5 Rotating Account & PostgreSQL Passwords
+
+Normal Backend container startups run `python -m app.services.seed` (insert-only), so updating Key Vault secrets alone never silently overwrites existing user hashes. Rotate credentials explicitly from an authenticated operator terminal:
+
+```bash
+RG="rg-fabrikam-prod"
+KV_NAME=$(az keyvault list -g "$RG" --query "[0].name" -o tsv)
+BACKEND_APP="fabrikam-backend"
+
+# 1. Generate 3 distinct secrets (Consultant, Manager, and PostgreSQL admin)
+export SEED_CONSULTANT_PASSWORD="<new-distinct-consultant-password>"
+export SEED_MANAGER_PASSWORD="<new-distinct-manager-password>"
+export POSTGRES_ADMIN_PASSWORD="<new-distinct-postgres-password>"
+
+# 2. Update Key Vault + PostgreSQL via Bicep (pass the currently running image tags!)
+BACKEND_IMAGE=$(az containerapp show -g "$RG" -n "$BACKEND_APP" --query "properties.template.containers[0].image" -o tsv)
+FRONTEND_IMAGE=$(az containerapp show -g "$RG" -n "fabrikam-frontend" --query "properties.template.containers[0].image" -o tsv)
+
+az deployment group create \
+  --resource-group "$RG" \
+  --template-file infra/main.bicep \
+  --parameters \
+    deployContainerApps=true \
+    backendImage="$BACKEND_IMAGE" \
+    frontendImage="$FRONTEND_IMAGE" \
+    azureOpenAiEndpoint="$AZURE_OPENAI_ENDPOINT" \
+    azureOpenAiApiKey="$AZURE_OPENAI_API_KEY" \
+    postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" \
+    sessionSecret="$SESSION_SECRET" \
+    seedConsultantPassword="$SEED_CONSULTANT_PASSWORD" \
+    seedManagerPassword="$SEED_MANAGER_PASSWORD"
+
+# 3. Restart the active Backend revision so Key Vault secret refs reload cleanly
+REV=$(az containerapp show -g "$RG" -n "$BACKEND_APP" --query "properties.latestReadyRevisionName" -o tsv)
+az containerapp revision restart -g "$RG" -n "$BACKEND_APP" --revision "$REV"
+
+# 4. Opt-in hash rotation inside the Backend container (updates existing bcrypt rows)
+az containerapp exec \
+  -g "$RG" -n "$BACKEND_APP" \
+  --command "python -m app.services.seed --reset-passwords"
+
+# 5. Optional cleanup when migrating off the legacy shared secret
+az keyvault secret set-attributes --vault-name "$KV_NAME" --name "seed-default-password" --enabled false
+```
+
+Verify post-rotation that Consultant (`clara.whitfield@fabrikam.example`) authenticates only with `SEED_CONSULTANT_PASSWORD` (rejecting `SEED_MANAGER_PASSWORD` with `401`) and Manager (`daniel.okafor@fabrikam.example`) authenticates only with `SEED_MANAGER_PASSWORD` (rejecting `SEED_CONSULTANT_PASSWORD` with `401`).

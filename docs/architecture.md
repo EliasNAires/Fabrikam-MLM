@@ -18,7 +18,7 @@ flowchart TB
 
         PG[("Azure Database for PostgreSQL<br/>Flexible Server (Standard_B1ms)<br/>SQLAlchemy 2.0 + asyncpg")]
         Blob[("Azure Blob Storage<br/>Private Container (fabrikam-files)<br/>CV PDFs · Templates · Reports")]
-        KV["Azure Key Vault (RBAC)<br/>AZURE_OPENAI_API_KEY · DATABASE_URL<br/>SESSION_SECRET · SEED_DEFAULT_PASSWORD"]
+        KV["Azure Key Vault (RBAC)<br/>AZURE_OPENAI_API_KEY · DATABASE_URL · SESSION_SECRET<br/>SEED_CONSULTANT_PASSWORD · SEED_MANAGER_PASSWORD"]
         Monitor["Log Analytics Workspace +<br/>Application Insights"]
     end
 
