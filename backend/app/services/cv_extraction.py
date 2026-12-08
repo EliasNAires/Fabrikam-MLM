@@ -202,6 +202,10 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
             "CV heading."
         ),
         (
+            "- Match fields by meaning, not exact label: an Address/Location field takes the "
+            "CV's 'Location', 'Based in', or city/country line when no street address is given."
+        ),
+        (
             "- ALWAYS populate every applicable field inside `fields` even when the same value "
             "also appears in top-level `full_name`, `current_role`, or `current_company` "
             "(e.g., if `fields` includes Name, Position, or Company, populate them too)."
