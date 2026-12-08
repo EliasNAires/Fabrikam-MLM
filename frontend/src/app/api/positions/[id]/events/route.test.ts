@@ -65,6 +65,7 @@ describe("GET /api/positions/[id]/events SSE proxy", () => {
 
     expect(response.status).toBe(401);
     expect(response.headers.get("Content-Type")).toBe("application/json");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
   });
 
   it("returns 503 JSON when upstream fetch fails instead of throwing an unhandled 500", async () => {
@@ -76,6 +77,7 @@ describe("GET /api/positions/[id]/events SSE proxy", () => {
     const response = await GET(request, { params: Promise.resolve({ id: "pos-123" }) });
 
     expect(response.status).toBe(503);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(await response.json()).toEqual({
       detail: "Live updates temporarily unavailable.",
     });

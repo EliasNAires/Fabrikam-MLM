@@ -31,7 +31,7 @@ describe("upload job status → UI", () => {
       tone: "warning",
       dot: true,
       stage: null,
-      reason: "Looks like a cover letter, not a CV",
+      reason: "Doesn't look like a CV",
     });
     expect(jobStatusView({ kind: "flagged", reason: "not_english" })).toMatchObject({
       label: "Not in English",

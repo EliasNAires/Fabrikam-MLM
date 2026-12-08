@@ -29,15 +29,19 @@ export async function GET(
     }
     return Response.json(
       { detail: "Live updates temporarily unavailable." },
-      { status: 503 },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
 
   if (!upstream.ok) {
     const contentType = upstream.headers.get("content-type");
+    const responseHeaders: Record<string, string> = { "Cache-Control": "no-store" };
+    if (contentType) {
+      responseHeaders["Content-Type"] = contentType;
+    }
     return new Response(upstream.body, {
       status: upstream.status,
-      headers: contentType ? { "Content-Type": contentType } : undefined,
+      headers: responseHeaders,
     });
   }
 

@@ -30,7 +30,7 @@ export function jobStatusView(job: JobState): StatusView {
       return READY;
     case "flagged":
       return job.reason === "not_cv"
-        ? { label: "Not a CV", tone: "warning", dot: true, stage: null, reason: "Looks like a cover letter, not a CV" }
+        ? { label: "Not a CV", tone: "warning", dot: true, stage: null, reason: "Doesn't look like a CV" }
         : { label: "Not in English", tone: "warning", dot: true, stage: null, reason: "The CV isn't in English" };
     case "failed":
       return {

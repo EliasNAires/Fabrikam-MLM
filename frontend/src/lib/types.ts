@@ -34,7 +34,7 @@ export interface CandidateRow {
   generatedAt: string; // ISO date
   reportFileName: string;
   blankFields: string[];
-  /** Prepared-by emails of other candidates in the Position with the same full name. */
+  /** Formatted summaries (name, optional headline, prepared-by email) of other candidates in the Position with the same full name. */
   duplicateOf: string[];
 }
 
