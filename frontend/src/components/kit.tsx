@@ -1,8 +1,12 @@
 // Small shared pieces of the Fabrikam kit that have no shadcn counterpart.
+"use client";
+
 import type { LucideIcon } from "lucide-react";
+import { useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { StatusView } from "@/lib/status";
 import { cn } from "@/lib/utils";
 
@@ -118,5 +122,39 @@ export function EmptyState({
       {actions && <div className="mt-5 flex flex-wrap items-center justify-center gap-2">{actions}</div>}
       {footer && <div className="mt-2.5 text-xs text-muted-foreground">{footer}</div>}
     </div>
+  );
+}
+
+/** Single-line truncated text that opens a Radix Tooltip only when actually overflowed. */
+export function TruncatedText({
+  text,
+  className,
+}: {
+  text: string;
+  className?: string;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [truncated, setTruncated] = useState(false);
+
+  const checkOverflow = () => {
+    const el = ref.current;
+    if (el) setTruncated(el.scrollWidth > el.clientWidth);
+  };
+
+  return (
+    <Tooltip open={truncated ? undefined : false}>
+      <TooltipTrigger asChild>
+        <span
+          ref={ref}
+          title={text}
+          onMouseEnter={checkOverflow}
+          onFocus={checkOverflow}
+          className={cn("block truncate", className)}
+        >
+          {text}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs break-words">{text}</TooltipContent>
+    </Tooltip>
   );
 }

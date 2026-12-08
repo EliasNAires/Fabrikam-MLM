@@ -66,6 +66,17 @@ def safe_docx_filename(full_name: str) -> str:
     return f"{sanitize_filename_stem(full_name)}.docx"
 
 
+def _allocate_unique_docx_name(full_name: str, used_lower: set[str]) -> str:
+    stem = sanitize_filename_stem(full_name)
+    candidate_name = f"{stem}.docx"
+    suffix = 2
+    while candidate_name.lower() in used_lower:
+        candidate_name = f"{stem}_{suffix}.docx"
+        suffix += 1
+    used_lower.add(candidate_name.lower())
+    return candidate_name
+
+
 def disambiguated_docx_filename[T](
     target_id: T,
     ordered_candidates: Sequence[tuple[T, str]],
@@ -74,13 +85,7 @@ def disambiguated_docx_filename[T](
     """Return a case-insensitively disambiguated .docx filename matching ZIP export ordering."""
     used_lower: set[str] = set()
     for cid, full_name in ordered_candidates:
-        stem = sanitize_filename_stem(full_name)
-        candidate_name = f"{stem}.docx"
-        suffix = 2
-        while candidate_name.lower() in used_lower:
-            candidate_name = f"{stem}_{suffix}.docx"
-            suffix += 1
-        used_lower.add(candidate_name.lower())
+        candidate_name = _allocate_unique_docx_name(full_name, used_lower)
         if cid == target_id:
             return candidate_name
     return safe_docx_filename(fallback_full_name)
@@ -115,13 +120,6 @@ def build_reports_zip(entries: list[tuple[str, bytes]]) -> bytes:
 
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for full_name, docx_bytes in entries:
-            stem = sanitize_filename_stem(full_name)
-            candidate_name = f"{stem}.docx"
-            suffix = 2
-            while candidate_name.lower() in used_lower:
-                candidate_name = f"{stem}_{suffix}.docx"
-                suffix += 1
-            used_lower.add(candidate_name.lower())
-            zf.writestr(candidate_name, docx_bytes)
+            zf.writestr(_allocate_unique_docx_name(full_name, used_lower), docx_bytes)
 
     return buf.getvalue()

@@ -376,7 +376,7 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     expect(
       screen.getByRole("button", { name: "Download Lukas Berg's report (.docx)" }),
     ).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await user.click(screen.getByRole("button", { name: "Retry report for Lukas Berg" }));
     expect(await screen.findByText("This report is already regenerating.")).toBeInTheDocument();
 
     // Open CandidateSheet and verify cover metadata, duplicate section, blank field list, and Word comments guidance

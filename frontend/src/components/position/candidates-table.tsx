@@ -2,7 +2,7 @@
 
 import { Download, FileText, MoreHorizontal, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { StatusBadge } from "@/components/kit";
+import { StatusBadge, TruncatedText } from "@/components/kit";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -106,9 +106,7 @@ export function CandidatesTable({ candidates, newCandidateIds, ...actions }: Can
                       )}
                     </div>
                     {candidate.headline && (
-                      <p className="truncate text-[13px] text-muted-foreground" title={candidate.headline}>
-                        {candidate.headline}
-                      </p>
+                      <TruncatedText text={candidate.headline} className="text-[13px] text-muted-foreground" />
                     )}
                   </div>
                 </TableCell>
@@ -128,9 +126,7 @@ export function CandidatesTable({ candidates, newCandidateIds, ...actions }: Can
                   <CandidateNotes candidate={candidate} />
                 </TableCell>
                 <TableCell className="px-3 text-[13px] text-muted-foreground">
-                  <span className="block truncate" title={candidate.preparedByEmail}>
-                    {candidate.preparedByEmail}
-                  </span>
+                  <TruncatedText text={candidate.preparedByEmail} />
                 </TableCell>
                 <TableCell
                   className={cn(
@@ -264,6 +260,11 @@ export function CandidateActions({
             <Button
               variant="outline"
               size="sm"
+              aria-label={
+                isFailed
+                  ? `Retry report for ${candidate.fullName}`
+                  : `Regenerate report for ${candidate.fullName}`
+              }
               className="h-[30px] w-[30px] p-0 @min-[960px]:w-auto @min-[960px]:px-2.5"
               onClick={() => onRegenerate(candidate)}
             >

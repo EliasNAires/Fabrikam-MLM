@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
-import { EmptyState, PageHeader, StatCard } from "@/components/kit";
+import { EmptyState, PageHeader, StatCard, TruncatedText } from "@/components/kit";
 import { NewPositionDialog } from "@/components/positions/new-position-dialog";
 import { useSession } from "@/components/session";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -188,9 +188,7 @@ function PositionsOverview({
                   </Link>
                 </TableCell>
                 <TableCell className="px-3 text-muted-foreground">
-                  <span className="block truncate" title={p.hiringCompany}>
-                    {p.hiringCompany}
-                  </span>
+                  <TruncatedText text={p.hiringCompany} />
                 </TableCell>
                 <TableCell className="px-3 tabular-nums">{p.candidateCount}</TableCell>
                 <TableCell className="px-3">

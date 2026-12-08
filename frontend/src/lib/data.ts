@@ -213,25 +213,28 @@ function assertOk(response: Response, error: unknown, fallback: string): void {
   }
 }
 
+function dedupeInFlight<T>(fn: () => Promise<T>): () => Promise<T> {
+  let inFlight: Promise<T> | null = null;
+  return () => {
+    if (inFlight) return inFlight;
+    inFlight = fn().finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
+  };
+}
+
 // ---------------------------------------------------------------------------------------
 // Session (live API)
 // ---------------------------------------------------------------------------------------
 
-let inFlightSession: Promise<User | null> | null = null;
-
-export async function getSession(): Promise<User | null> {
-  if (inFlightSession) return inFlightSession;
-  inFlightSession = (async () => {
-    const { data, response } = await api.GET("/api/auth/me");
-    if (response.status === 401 || !response.ok || !data) {
-      return null;
-    }
-    return mapUser(data);
-  })().finally(() => {
-    inFlightSession = null;
-  });
-  return inFlightSession;
-}
+export const getSession: () => Promise<User | null> = dedupeInFlight(async () => {
+  const { data, response } = await api.GET("/api/auth/me");
+  if (response.status === 401 || !response.ok || !data) {
+    return null;
+  }
+  return mapUser(data);
+});
 
 /** Returns null when the email or password is incorrect. */
 export async function signIn(email: string, password: string): Promise<User | null> {
@@ -253,19 +256,11 @@ export async function signOut(): Promise<void> {
 // Positions (live API)
 // ---------------------------------------------------------------------------------------
 
-let inFlightPositions: Promise<PositionSummary[]> | null = null;
-
-export async function listPositions(): Promise<PositionSummary[]> {
-  if (inFlightPositions) return inFlightPositions;
-  inFlightPositions = (async () => {
-    const { data, response, error } = await api.GET("/api/positions");
-    assertOk(response, error, "Unable to load positions.");
-    return data!.map(mapPositionSummary);
-  })().finally(() => {
-    inFlightPositions = null;
-  });
-  return inFlightPositions;
-}
+export const listPositions: () => Promise<PositionSummary[]> = dedupeInFlight(async () => {
+  const { data, response, error } = await api.GET("/api/positions");
+  assertOk(response, error, "Unable to load positions.");
+  return data!.map(mapPositionSummary);
+});
 
 export async function createPosition(input: { jobTitle: string; hiringCompany: string }): Promise<PositionSummary> {
   const { data, response, error } = await api.POST("/api/positions", {

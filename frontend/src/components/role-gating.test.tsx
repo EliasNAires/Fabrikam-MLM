@@ -84,19 +84,19 @@ describe("role-gated candidate actions", () => {
         <CandidateActions {...actionProps} role="consultant" />
       </TooltipProvider>,
     );
-    expect(screen.queryByRole("button", { name: /^regenerate$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /regenerate report for tobias fenwick/i })).not.toBeInTheDocument();
     rerender(
       <TooltipProvider>
         <CandidateActions {...actionProps} activeTemplateVersion={4} role="consultant" />
       </TooltipProvider>,
     );
-    expect(screen.getByRole("button", { name: /^regenerate$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /regenerate report for tobias fenwick/i })).toBeInTheDocument();
     rerender(
       <TooltipProvider>
         <CandidateActions {...actionProps} activeTemplateVersion={2} role="consultant" />
       </TooltipProvider>,
     );
-    expect(screen.getByRole("button", { name: /^regenerate$/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /regenerate report for tobias fenwick/i })).toBeInTheDocument();
   });
 });
 

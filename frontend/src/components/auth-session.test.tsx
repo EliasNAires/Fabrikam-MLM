@@ -88,14 +88,13 @@ describe("LoginPage", () => {
     expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
   });
 
-  it("maps TypeError network failures to a friendly message and always reserves the error slot", async () => {
+  it("maps TypeError network failures to a friendly message and links password input to the error region", async () => {
     const user = userEvent.setup();
     vi.spyOn(data, "signIn").mockRejectedValueOnce(new TypeError("Failed to fetch"));
 
     render(<LoginPage />);
-    const errorSlot = document.getElementById("sign-in-error");
-    expect(errorSlot).toBeInTheDocument();
-    expect(errorSlot).toHaveClass("min-h-8");
+    expect(screen.getByLabelText("Password")).toHaveAttribute("aria-describedby", "sign-in-error");
+    expect(document.getElementById("sign-in-error")).toBeInTheDocument();
 
     await user.type(screen.getByLabelText("Email"), "clara.whitfield@fabrikam.example");
     await user.type(screen.getByLabelText("Password"), "fabrikam-dev");
