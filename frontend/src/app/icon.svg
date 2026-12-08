@@ -1,6 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" shape-rendering="geometricPrecision">
+  <defs>
+    <clipPath id="tile">
+      <rect x="2" y="2" width="60" height="60" rx="14"/>
+    </clipPath>
+  </defs>
   <style>.ring{display:none}@media (prefers-color-scheme:dark){.ring{display:inline}}</style>
-  <rect width="32" height="32" rx="7" fill="#1e3a5f"/>
-  <rect class="ring" x="1" y="1" width="30" height="30" rx="6" fill="none" stroke="#ffffff" stroke-opacity=".28" stroke-width="2"/>
-  <path fill="#fff" d="M10 8h12v4h-8v2h6v4h-6v6h-4z"/>
+  <g clip-path="url(#tile)">
+    <rect x="2" y="2" width="60" height="60" fill="#1e3a5f"/>
+    <rect class="ring" x="3" y="3" width="58" height="58" rx="13" fill="none" stroke="#ffffff" stroke-opacity=".22" stroke-width="2"/>
+  </g>
+  <path fill="#ffffff" d="M21 17h23v7H29v6h12v7H29v10h-8z"/>
 </svg>
