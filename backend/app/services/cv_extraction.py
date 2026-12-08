@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 import time
@@ -12,7 +13,12 @@ from app.services.token_bucket import SlidingWindowTokenBucket, estimate_input_t
 CLASSIFY_TEXT_SLICE_CHARS = 2_000
 CLASSIFY_MAX_OUTPUT_TOKENS = 150
 CLASSIFY_REASONING_MAX_OUTPUT_TOKENS = 500
-EXTRACT_MAX_OUTPUT_TOKENS = 2_500
+EXTRACT_MAX_OUTPUT_TOKENS = 2_500  # former static cap; now the per-CV starting point ceiling
+EXTRACT_MIN_OUTPUT_TOKENS = 1_000
+EXTRACT_CEILING_OUTPUT_TOKENS = 6_000
+EXTRACT_OUTPUT_HEADROOM_TOKENS = 500
+EXTRACT_VISION_OUTPUT_TOKENS_PER_PAGE = 600
+PROVISIONED_TPM_LIMIT = 10_000
 
 _REASONING_MODEL_PREFIXES = ("o1", "o3", "o4")
 
@@ -440,6 +446,30 @@ async def classify_cv(
     )
 
 
+def extract_output_ceiling(estimated_input_tokens: int, tpm_limit: int | None) -> int:
+    """Largest output cap one request may reserve: Azure counts est_input + max_output
+    against the deployment quota, so a single request must fit inside it."""
+    quota = min(PROVISIONED_TPM_LIMIT, tpm_limit) if tpm_limit else PROVISIONED_TPM_LIMIT
+    return max(
+        EXTRACT_MIN_OUTPUT_TOKENS,
+        min(EXTRACT_CEILING_OUTPUT_TOKENS, quota - estimated_input_tokens),
+    )
+
+
+def extract_max_output_tokens(payload: PdfPayload, *, ceiling: int) -> int:
+    """Size the extraction output cap from the CV instead of a flat value.
+
+    Extraction restates CV content, so output tracks the CV's own token count plus JSON
+    overhead: short CVs reserve less TPM, dense multi-page CVs get room to finish.
+    """
+    if payload.mode == "vision":
+        pages = max(1, len(payload.page_images))
+        budget = EXTRACT_OUTPUT_HEADROOM_TOKENS + EXTRACT_VISION_OUTPUT_TOKENS_PER_PAGE * pages
+    else:
+        budget = estimate_input_tokens(payload.text) + EXTRACT_OUTPUT_HEADROOM_TOKENS
+    return max(EXTRACT_MIN_OUTPUT_TOKENS, min(ceiling, budget))
+
+
 async def extract_cv_fields(
     payload: PdfPayload,
     *,
@@ -463,16 +493,33 @@ async def extract_cv_fields(
         input_images = ()
         input_text = f"Document filename: {payload.file_name}\n\n{payload.text}"
 
-    result = await _call_ai_paced(
-        call_type="extract_cv",
-        ai_client=ai_client,
-        token_bucket=token_bucket,
-        instructions=instructions,
-        input_text=input_text,
-        input_images=input_images,
-        schema=schema,
-        max_output_tokens=EXTRACT_MAX_OUTPUT_TOKENS,
-        on_wait=on_wait,
-        on_resume=on_resume,
+    estimated_in = estimate_input_tokens(instructions + "\n" + input_text, len(input_images))
+    ceiling = extract_output_ceiling(
+        estimated_in, token_bucket.tpm_limit if token_bucket is not None else None
     )
-    return apply_ordering_instructions(result.data, template_schema)
+    max_tokens = extract_max_output_tokens(payload, ceiling=ceiling)
+    while True:
+        try:
+            result = await _call_ai_paced(
+                call_type="extract_cv",
+                ai_client=ai_client,
+                token_bucket=token_bucket,
+                instructions=instructions,
+                input_text=input_text,
+                input_images=input_images,
+                schema=schema,
+                max_output_tokens=max_tokens,
+                on_wait=on_wait,
+                on_resume=on_resume,
+            )
+            return apply_ordering_instructions(result.data, template_schema)
+        except json.JSONDecodeError:
+            # Output truncated at the dynamic cap: retry once at the quota-bounded ceiling.
+            if max_tokens >= ceiling:
+                raise
+            logging.getLogger(__name__).warning(
+                "extract_output_truncated_retry max_output_tokens=%d ceiling=%d",
+                max_tokens,
+                ceiling,
+            )
+            max_tokens = ceiling

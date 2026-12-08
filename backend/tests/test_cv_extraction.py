@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
@@ -11,15 +12,21 @@ from app.config import Settings
 from app.services.cv_extraction import (
     CLASSIFY_MAX_OUTPUT_TOKENS,
     CLASSIFY_REASONING_MAX_OUTPUT_TOKENS,
-    EXTRACT_MAX_OUTPUT_TOKENS,
+    EXTRACT_CEILING_OUTPUT_TOKENS,
+    EXTRACT_MIN_OUTPUT_TOKENS,
+    EXTRACT_OUTPUT_HEADROOM_TOKENS,
+    EXTRACT_VISION_OUTPUT_TOKENS_PER_PAGE,
+    PROVISIONED_TPM_LIMIT,
     apply_ordering_instructions,
     build_extraction_schema,
     classify_cv,
     classify_max_output_tokens,
     extract_cv_fields,
+    extract_max_output_tokens,
+    extract_output_ceiling,
 )
 from app.services.pdf_ingestion import PdfPayload
-from app.services.token_bucket import SlidingWindowTokenBucket
+from app.services.token_bucket import SlidingWindowTokenBucket, estimate_input_tokens
 
 
 def _sample_template_schema(*, with_bold_instruction: bool = False) -> dict[str, Any]:
@@ -443,10 +450,92 @@ async def test_extract_injects_kerning_and_template_instructions_and_caps_tokens
     )
 
     assert extracted["full_name"] == "Alex Mercer"
-    assert captured["max_output_tokens"] == EXTRACT_MAX_OUTPUT_TOKENS
+    assert captured["max_output_tokens"] == EXTRACT_MIN_OUTPUT_TOKENS
     assert "kerning" in captured["instructions"].lower()
     assert "Bold the most important degree" in captured["instructions"]
     assert bucket.used_tokens() == 900
+
+
+@pytest.mark.parametrize("text_length", [10, 4_000, 8_000, 40_000])
+def test_extract_text_cap_scales_with_cv_size(text_length: int) -> None:
+    text = "A" * text_length
+    payload = PdfPayload("cv.pdf", "text", text, (), 1, False)
+    budget = estimate_input_tokens(text) + EXTRACT_OUTPUT_HEADROOM_TOKENS
+    ceiling = EXTRACT_CEILING_OUTPUT_TOKENS
+
+    cap = extract_max_output_tokens(payload, ceiling=ceiling)
+
+    if budget < EXTRACT_MIN_OUTPUT_TOKENS:
+        assert cap == EXTRACT_MIN_OUTPUT_TOKENS
+    elif budget > ceiling:
+        assert cap == ceiling
+    else:
+        assert cap == budget
+
+
+@pytest.mark.parametrize("pages", [1, 3, 20])
+def test_extract_vision_cap_scales_with_pages(pages: int) -> None:
+    payload = PdfPayload("cv.pdf", "vision", "", (b"page",) * pages, pages, False)
+    budget = EXTRACT_OUTPUT_HEADROOM_TOKENS + EXTRACT_VISION_OUTPUT_TOKENS_PER_PAGE * pages
+
+    assert extract_max_output_tokens(payload, ceiling=EXTRACT_CEILING_OUTPUT_TOKENS) == min(
+        budget, EXTRACT_CEILING_OUTPUT_TOKENS
+    )
+
+
+@pytest.mark.parametrize(
+    ("estimated_input", "bucket_limit", "expected"),
+    [
+        (100, None, EXTRACT_CEILING_OUTPUT_TOKENS),
+        (7_000, 10_000_000, PROVISIONED_TPM_LIMIT - 7_000),
+        (2_000, 4_000, 2_000),
+        (PROVISIONED_TPM_LIMIT, 10_000_000, EXTRACT_MIN_OUTPUT_TOKENS),
+        (2_000, 500, EXTRACT_MIN_OUTPUT_TOKENS),
+    ],
+)
+def test_extract_ceiling_respects_quota_and_minimum(
+    estimated_input: int, bucket_limit: int | None, expected: int
+) -> None:
+    assert extract_output_ceiling(estimated_input, bucket_limit) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text_length", "always_fail", "expected_calls"),
+    [(10, False, 2), (10, True, 2), (30_000, True, 1)],
+    ids=["retry-succeeds", "retry-fails", "already-at-ceiling"],
+)
+async def test_extract_retries_truncated_json_only_below_ceiling(
+    text_length: int, always_fail: bool, expected_calls: int
+) -> None:
+    calls: list[dict[str, Any]] = []
+    error = json.JSONDecodeError("Truncated JSON", '{"full_name":', 13)
+    data = {"full_name": "Alex Mercer", "current_role": None, "current_company": None, "fields": {}}
+
+    class TruncatingAI:
+        async def generate_structured_with_usage(self, **kwargs: Any) -> StructuredAIResult:
+            calls.append(kwargs)
+            if always_fail or len(calls) == 1:
+                raise error
+            return StructuredAIResult(data=data, total_tokens=900)
+
+    payload = PdfPayload("cv.pdf", "text", "A" * text_length, (), 1, False)
+    extraction = extract_cv_fields(payload, template_schema={}, ai_client=TruncatingAI())
+    if always_fail:
+        with pytest.raises(json.JSONDecodeError) as exc_info:
+            await extraction
+        assert exc_info.value is error
+    else:
+        assert await extraction == data
+
+    assert len(calls) == expected_calls
+    first = calls[0]
+    estimated_input = estimate_input_tokens(first["instructions"] + "\n" + first["input_text"])
+    ceiling = extract_output_ceiling(estimated_input, None)
+    assert calls[-1]["max_output_tokens"] == ceiling
+    if expected_calls == 2:
+        assert first["max_output_tokens"] == EXTRACT_MIN_OUTPUT_TOKENS
+        assert first["max_output_tokens"] < ceiling
 
 
 @pytest.mark.asyncio
