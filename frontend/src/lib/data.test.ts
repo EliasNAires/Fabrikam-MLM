@@ -10,16 +10,20 @@ import {
   DraftExpiredError,
   getPosition,
   getSession,
+  getTemplateEditSchema,
   listPositions,
   listTemplates,
   reactivateTemplate,
+  rebaseTemplateDraft,
   regenerateReports,
   replaceCv,
+  saveTemplateRevision,
   SessionExpiredError,
   signIn,
   signOut,
   subscribeToPosition,
   TemplateParseError,
+  TemplateVersionConflictError,
   updatePosition,
   uploadCvs,
   uploadTemplate,
@@ -271,6 +275,8 @@ describe("frontend data seam (templates)", () => {
             field_count: 9,
             report_count: 3,
             uploaded_by_name: "Daniel Okafor",
+            created_by_email: "daniel.okafor@fabrikam.example",
+            derived_from_version: 1,
             created_at: "2026-12-06T10:00:00Z",
           },
         ]),
@@ -287,6 +293,8 @@ describe("frontend data seam (templates)", () => {
         fieldCount: 9,
         reportCount: 3,
         uploadedByName: "Daniel Okafor",
+        createdByEmail: "daniel.okafor@fabrikam.example",
+        derivedFromVersion: 1,
         createdAt: "2026-12-06T10:00:00Z",
       },
     ]);
@@ -303,7 +311,16 @@ describe("frontend data seam (templates)", () => {
           file_name: "Fabrikam_v2.docx",
           active_version_number: 1,
           date_format: "D MMMM YYYY",
-          instructions: [{ id: "inst_1", text: "List oldest first", anchors: ["p8"] }],
+          instructions: [
+            {
+              id: "inst_1",
+              type: "ordering",
+              scope: { section_key: "education", field_key: null, label: "Education" },
+              text: "List oldest first",
+              anchors: ["p8"],
+              dismissed: false,
+            },
+          ],
           fields: [
             {
               key: "family_status",
@@ -334,7 +351,16 @@ describe("frontend data seam (templates)", () => {
     const file = new File(["bytes"], "Fabrikam_v2.docx");
     const draft = await uploadTemplate(file);
     expect(draft.draftId).toBe("d-1");
-    expect(draft.instructions).toEqual([{ id: "inst_1", text: "List oldest first", anchors: ["p8"] }]);
+    expect(draft.instructions).toEqual([
+      {
+        id: "inst_1",
+        type: "ordering",
+        scope: { sectionKey: "education", fieldKey: null, label: "Education" },
+        text: "List oldest first",
+        anchors: ["p8"],
+        dismissed: false,
+      },
+    ]);
     expect(draft.fields[0]?.matchedKey).toBe("marital_status");
     expect(draft.fields[0]?.targetCount).toBe(2);
 
@@ -360,6 +386,8 @@ describe("frontend data seam (templates)", () => {
             field_count: 1,
             report_count: 0,
             uploaded_by_name: "Daniel Okafor",
+            created_by_email: "daniel.okafor@fabrikam.example",
+            derived_from_version: null,
             created_at: "2026-12-06T12:00:00Z",
           },
           201,
@@ -374,7 +402,16 @@ describe("frontend data seam (templates)", () => {
       fileName: "Fabrikam_v2.docx",
       activeVersionNumber: 1,
       dateFormat: "D MMMM YYYY",
-      instructions: [{ id: "inst_1", text: "List oldest first", anchors: ["p8"] }],
+      instructions: [
+        {
+          id: "inst_1",
+          type: "ordering" as const,
+          scope: { sectionKey: "education", fieldKey: null, label: "Education" },
+          text: "List oldest first",
+          anchors: ["p8"],
+          dismissed: false,
+        },
+      ],
       fields: [
         {
           key: "family_status",
@@ -398,9 +435,85 @@ describe("frontend data seam (templates)", () => {
     expect(await request.json()).toEqual({
       fields: [{ key: "family_status", matched_key: "marital_status", rule: "remove_line" }],
       instruction_ids: ["inst_1"],
+      date_format: "D MMMM YYYY",
     });
 
     await expect(confirmTemplateDraft(draft)).rejects.toBeInstanceOf(DraftExpiredError);
+  });
+
+  it("getTemplateEditSchema, saveTemplateRevision, and rebaseTemplateDraft map responses & 409 conflicts", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          template_id: "t-2",
+          version_number: 2,
+          next_version_number: 3,
+          file_name: "Fabrikam_v2.docx",
+          date_format_detected: "D MMMM YYYY",
+          date_format: "DD/MM/YYYY",
+          fields: [
+            {
+              key: "hobbies",
+              label: "Hobbies",
+              kind: "single",
+              kind_label: "Single value",
+              section: "Personal",
+              lock: null,
+              rule: "remove_line",
+              placeholder: null,
+              target_count: 1,
+              dismissed: true,
+            },
+          ],
+          instructions: [],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            detail: {
+              code: "active_version_changed",
+              active_version_number: 4,
+              message: "v4 became active while you were reviewing. Nothing was saved.",
+            },
+          },
+          409,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          draft_id: "d-2",
+          version_number: 5,
+          file_name: "Fabrikam_v2.docx",
+          active_version_number: 4,
+          date_format: null,
+          instructions: [],
+          fields: [],
+          active_fields: [],
+          dropped_labels: [],
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const schema = await getTemplateEditSchema("t-2");
+    expect(schema.nextVersionNumber).toBe(3);
+    expect(schema.fields[0]?.dismissed).toBe(true);
+
+    await expect(
+      saveTemplateRevision("t-2", {
+        fields: [{ key: "hobbies", rule: "leave_blank", dismissed: false }],
+        instructions: [],
+        dateFormat: "D MMMM YYYY",
+      }),
+    ).rejects.toMatchObject({
+      activeVersionNumber: 4,
+    });
+
+    const rebased = await rebaseTemplateDraft("d-1");
+    expect(rebased.draftId).toBe("d-2");
+    expect(rebased.activeVersionNumber).toBe(4);
+    expect(TemplateVersionConflictError).toBeDefined();
   });
 
   it("cancelTemplateDraft sends DELETE and reactivateTemplate sends POST", async () => {
@@ -416,6 +529,8 @@ describe("frontend data seam (templates)", () => {
           field_count: 8,
           report_count: 2,
           uploaded_by_name: "Daniel Okafor",
+          created_by_email: "daniel.okafor@fabrikam.example",
+          derived_from_version: null,
           created_at: "2026-12-06T09:00:00Z",
         }),
       );

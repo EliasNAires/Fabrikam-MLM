@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 import { DeletePositionDialog } from "@/components/position/delete-dialogs";
 import { NewPositionDialog } from "@/components/positions/new-position-dialog";
 import { ReviewConfirm } from "@/components/templates/review-confirm";
-import type { TemplateDraft } from "@/lib/types";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import type { TemplateDraft, TemplateEditSchema } from "@/lib/types";
 
 describe("Delete position (type-to-confirm)", () => {
   const position = { jobTitle: "Chief Financial Officer", hiringCompany: "Halden Maritime Group", candidateCount: 4, readyCount: 3 };
@@ -98,24 +99,52 @@ const draft: TemplateDraft = {
   fileName: "Fabrikam Candidate Report 2027.docx",
   activeVersionNumber: 3,
   dateFormat: "D MMMM YYYY",
-  instructions: [{ id: "inst_1", text: "List education oldest first", anchors: ["p18"] }],
+  instructions: [
+    {
+      id: "inst_1",
+      type: "ordering",
+      scope: { sectionKey: "education", fieldKey: null, label: "Education" },
+      text: "List education oldest first",
+      anchors: ["p18"],
+      dismissed: false,
+    },
+    {
+      id: "inst_2",
+      type: "formatting",
+      scope: { sectionKey: "education", fieldKey: null, label: "Education" },
+      text: "Highest degree in bold.",
+      anchors: ["p19"],
+      dismissed: false,
+    },
+    {
+      id: "inst_3",
+      type: "content_guidance",
+      scope: { sectionKey: null, fieldKey: null, label: null },
+      text: "Keep entries concise.",
+      anchors: ["p20"],
+      dismissed: false,
+    },
+  ],
   activeFields: [
     { key: "f-email", label: "Email", rule: "leave_blank" },
+    { key: "f-courses", label: "Courses", rule: "remove_line" },
     { key: "f-position", label: "Current position", rule: "leave_blank" },
     { key: "f-education", label: "Education", rule: "remove_line" },
     { key: "f-family", label: "Family status", rule: "remove_line" },
   ],
   droppedLabels: ["Family status"],
   fields: [
-    { key: "f-email", label: "Email", kind: "single", kindLabel: "Contact detail", lock: "contact", matchedKey: "f-email", matchKind: "same_label", rule: "leave_blank" },
-    { key: "d-role", label: "Current role", kind: "single", kindLabel: "Single value", lock: null, matchedKey: "f-position", matchKind: "suggested", rule: "leave_blank" },
-    { key: "d-academic", label: "Academic background", kind: "section_list", kindLabel: "Section · list", lock: null, matchedKey: "f-education", matchKind: "suggested", rule: "remove_line" },
-    { key: "d-notice", label: "Notice period", kind: "single", kindLabel: "Single value", lock: null, matchedKey: null, matchKind: "new", rule: "leave_blank" },
+    { key: "f-email", label: "Email", kind: "single", kindLabel: "Contact detail", section: "Personal", lock: "contact", matchedKey: "f-email", matchKind: "same_label", rule: "leave_blank" },
+    { key: "f-courses", label: "Courses", kind: "list", kindLabel: "List", section: "Qualifications", lock: null, matchedKey: "f-courses", matchKind: "same_label", rule: "remove_line" },
+    { key: "d-role", label: "Current role", kind: "single", kindLabel: "Single value", section: "Career", lock: null, matchedKey: "f-position", matchKind: "suggested", rule: "leave_blank" },
+    { key: "d-academic", label: "Academic background", kind: "section_list", kindLabel: "Section · list", section: "Education", lock: null, matchedKey: "f-education", matchKind: "suggested", rule: "remove_line" },
+    { key: "d-notice", label: "Notice period", kind: "single", kindLabel: "Single value", section: "Personal", lock: null, matchedKey: null, matchKind: "new", rule: "leave_blank" },
     {
       key: "d-comments",
       label: "Consultant comments",
       kind: "single",
       kindLabel: "Filled in by hand",
+      section: "Comments",
       lock: "manual",
       matchedKey: null,
       matchKind: "new",
@@ -125,136 +154,238 @@ const draft: TemplateDraft = {
   ],
 };
 
+const editSchema: TemplateEditSchema = {
+  templateId: "t-5",
+  versionNumber: 5,
+  nextVersionNumber: 6,
+  fileName: "Fabrikam candidate report.docx",
+  dateFormatDetected: null,
+  dateFormat: null,
+  fields: [
+    {
+      key: "f-email",
+      label: "Email",
+      kind: "single",
+      kindLabel: "Contact detail",
+      section: "Personal Details",
+      lock: "contact",
+      rule: "leave_blank",
+      dismissed: false,
+    },
+    {
+      key: "f-education",
+      label: "Education",
+      kind: "section_list",
+      kindLabel: "Section · list",
+      section: "Education",
+      lock: null,
+      rule: "leave_blank",
+      dismissed: false,
+    },
+    {
+      key: "f-hobbies",
+      label: "Hobbies",
+      kind: "single",
+      kindLabel: "Single value",
+      section: "Personal Details",
+      lock: null,
+      rule: "remove_line",
+      dismissed: true,
+    },
+    {
+      key: "f-comments",
+      label: "Consultant comments",
+      kind: "single",
+      kindLabel: "Filled in by hand",
+      section: "Comments",
+      lock: "manual",
+      rule: "leave_blank",
+      placeholder: "[Write your comments on the candidate here.]",
+      dismissed: false,
+    },
+  ],
+  instructions: [
+    {
+      id: "inst_1",
+      type: "ordering",
+      scope: { sectionKey: "education", fieldKey: null, label: "Education" },
+      text: "List from oldest to most recent.",
+      anchors: ["p5"],
+      dismissed: false,
+    },
+    {
+      id: "inst_2",
+      type: "content_guidance",
+      scope: { sectionKey: "career", fieldKey: null, label: "Professional Career" },
+      text: "Only the last 10 years.",
+      anchors: ["p9"],
+      dismissed: true,
+    },
+  ],
+};
+
+const renderWithTooltips = (ui: React.ReactElement) => render(<TooltipProvider>{ui}</TooltipProvider>);
 const rowFor = (label: string) => screen.getByText(label, { selector: "p" }).closest("tr")!;
 
-describe("Review & confirm a template draft", () => {
-  it("groups CV fields, manual slots, and generator instructions separately", () => {
-    render(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
-    expect(screen.getByRole("heading", { name: /detected cv fields/i })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /manual slots/i })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: /generator instructions/i })).toBeInTheDocument();
-    expect(screen.getByText("[Write your comments on the candidate here.]")).toBeInTheDocument();
+describe("Review & confirm a template draft (New upload & Edit rules)", () => {
+  it("renders diff-first fields with unchanged collapsed, typed/scoped instructions, and Cover details", async () => {
+    renderWithTooltips(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+
+    // Info alert explains D13 rule carryover
+    expect(
+      screen.getByText(/Matching carries each field's missing-field rule over from v3\. Only what changed is listed\./i),
+    ).toBeInTheDocument();
+
+    // Diff items (to check, new, removed) are visible immediately; unchanged fields are collapsed
+    expect(screen.getByText("Current role")).toBeInTheDocument();
+    expect(screen.getByText("Notice period")).toBeInTheDocument();
+    expect(screen.getByText("Family status")).toBeInTheDocument();
+    expect(screen.queryByText("Courses")).not.toBeInTheDocument();
+
+    // Expand unchanged group: match is plain text + Change button, rule override marks Changed from v3
+    const unchangedTrigger = screen.getByRole("button", { name: /2 unchanged fields/i });
+    await userEvent.click(unchangedTrigger);
+    expect(screen.getByText("Courses")).toBeInTheDocument();
+    const coursesRow = within(rowFor("Courses"));
+    expect(coursesRow.getByText(/Same as in v3/i)).toBeInTheDocument();
+
+    // Override rule on Courses -> shows Changed from v3 + Reset, and collapsed header counts it
+    await userEvent.click(coursesRow.getByRole("radio", { name: "Keep blank" }));
+    expect(coursesRow.getByText("Changed from v3")).toBeInTheDocument();
+    expect(coursesRow.getByRole("button", { name: "Reset" })).toBeInTheDocument();
+
+    // Collapse again -> header surfaces the changed rule count
+    await userEvent.click(screen.getByRole("button", { name: /2 unchanged fields · 1 rule changed/i }));
+    expect(screen.queryByText("Courses")).not.toBeInTheDocument();
+
+    // Expand again and click Change -> swaps plain text for Select
+    await userEvent.click(screen.getByRole("button", { name: /2 unchanged fields · 1 rule changed/i }));
+    await userEvent.click(within(rowFor("Courses")).getByRole("button", { name: "Change" }));
+    expect(within(rowFor("Courses")).getByRole("combobox")).toBeInTheDocument();
+
+    // Typed and scoped Instructions card
+    expect(screen.getByRole("heading", { name: /Instructions \(not printed\) · 3/i })).toBeInTheDocument();
+    expect(screen.getByText("Ordering")).toBeInTheDocument();
+    expect(screen.getByText("Formatting")).toBeInTheDocument();
+    expect(screen.getByText("Content guidance")).toBeInTheDocument();
+    expect(screen.getByText("Whole report")).toBeInTheDocument();
+
+    // Cover details card
+    expect(screen.getByRole("heading", { name: "Cover details" })).toBeInTheDocument();
+    expect(screen.getByText("Found in the template")).toBeInTheDocument();
+    expect(screen.getByText("Email of the person who generates the report")).toBeInTheDocument();
   });
 
-  it("locks contact details and hand-filled slots as Always kept", () => {
-    render(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+  it("renders explicit empty-state instructions and null date_format default when absent", () => {
+    const emptyDraft: TemplateDraft = {
+      ...draft,
+      dateFormat: null,
+      instructions: [],
+    };
+    renderWithTooltips(<ReviewConfirm draft={emptyDraft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+
+    expect(screen.getByRole("heading", { name: /Instructions \(not printed\) · 0/i })).toBeInTheDocument();
+    expect(
+      screen.getByText(/No formatting, ordering or content instructions found in this template\./i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/No date example in the template, so reports use the default\./i),
+    ).toBeInTheDocument();
+  });
+
+  it("locks contact details and hand-filled slots as Always kept with no Dismiss button", async () => {
+    renderWithTooltips(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+
+    // Manual slot is in the Fields table (New) with Always kept and no Dismiss
+    const manualRow = within(rowFor("Consultant comments"));
+    expect(manualRow.getByText("Always kept")).toBeInTheDocument();
+    expect(manualRow.queryByRole("group")).not.toBeInTheDocument();
+    expect(manualRow.queryByRole("button", { name: /Dismiss/i })).not.toBeInTheDocument();
+
+    // Contact field inside unchanged group also shows Always kept and no Dismiss
+    await userEvent.click(screen.getByRole("button", { name: /2 unchanged fields/i }));
     const emailRow = within(rowFor("Email"));
     expect(emailRow.getByText("Always kept")).toBeInTheDocument();
     expect(emailRow.queryByRole("group")).not.toBeInTheDocument();
-
-    const manualSection = screen.getByRole("region", { name: /manual slots/i });
-    expect(within(manualSection).getByText("Consultant comments")).toBeInTheDocument();
-    expect(within(manualSection).getByText("Always kept")).toBeInTheDocument();
+    expect(emailRow.queryByRole("button", { name: /Dismiss/i })).not.toBeInTheDocument();
   });
 
   it("offers section-level choices on section rows and line-level ones on single values", () => {
-    render(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    renderWithTooltips(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
     expect(within(rowFor("Academic background")).getByRole("radio", { name: "Remove section" })).toBeChecked();
     expect(within(rowFor("Notice period")).getByRole("radio", { name: "Keep blank" })).toBeChecked();
   });
 
   it("counts suggested matches that still need a look until the manager picks one", async () => {
-    render(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    renderWithTooltips(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
     expect(screen.getByText("2 suggested matches still need a look")).toBeInTheDocument();
 
     await userEvent.click(within(rowFor("Current role")).getByRole("combobox"));
-    await userEvent.click(screen.getByRole("option", { name: "None · new field" }));
+    await userEvent.click(screen.getByRole("option", { name: "New field" }));
     expect(screen.getByText("1 suggested match still needs a look")).toBeInTheDocument();
   });
 
-  it("supports Dismiss and Undo across CV fields, manual slots, and instructions, and omits dismissed items on confirm", async () => {
+  it("supports Dismiss and Undo on unlocked CV fields and instructions, and disables Dismiss on the last remaining CV field", async () => {
     const onConfirm = vi.fn();
-    render(<ReviewConfirm draft={draft} onConfirm={onConfirm} onCancel={vi.fn()} />);
+    const minimalDraft: TemplateDraft = {
+      ...draft,
+      activeVersionNumber: 0,
+      activeFields: [],
+      droppedLabels: [],
+      fields: [
+        { key: "d-role", label: "Current role", kind: "single", kindLabel: "Single value", lock: null, matchedKey: null, matchKind: "new", rule: "leave_blank" },
+        { key: "d-notice", label: "Notice period", kind: "single", kindLabel: "Single value", lock: null, matchedKey: null, matchKind: "new", rule: "leave_blank" },
+      ],
+    };
+    renderWithTooltips(<ReviewConfirm draft={minimalDraft} onConfirm={onConfirm} onCancel={vi.fn()} />);
 
-    // Dismiss a CV field, then Undo it, then dismiss Notice period permanently
+    // Dismiss Notice period -> only 1 CV field left, so Current role's Dismiss button must be disabled
     await userEvent.click(screen.getByRole("button", { name: "Dismiss Notice period" }));
-    expect(screen.getByRole("button", { name: "Undo dismiss Notice period" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Undo dismiss Notice period" }));
-    expect(screen.getByRole("button", { name: "Dismiss Notice period" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Dismiss Notice period" }));
+    expect(screen.getByRole("button", { name: "Dismiss Current role" })).toBeDisabled();
 
-    // Dismiss the manual slot and the generator instruction
-    await userEvent.click(screen.getByRole("button", { name: "Dismiss Consultant comments" }));
+    // Dismiss one instruction
     await userEvent.click(screen.getByRole("button", { name: "Dismiss instruction List education oldest first" }));
+    expect(screen.getByText("Dismissed · reports ignore it")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Confirm & make v4 active" }));
 
     const confirmed: TemplateDraft = onConfirm.mock.calls[0][0];
-    expect(confirmed.fields.map((f) => f.key)).toEqual(["f-email", "d-role", "d-academic"]);
-    expect(confirmed.instructions).toEqual([]);
+    expect(confirmed.fields.map((f) => f.key)).toEqual(["d-role"]);
+    expect(confirmed.instructions.map((i) => i.id)).toEqual(["inst_2", "inst_3"]);
   });
 
-  it("disables Confirm when all CV fields are dismissed until one is restored via Undo", async () => {
-    render(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
-
-    for (const label of ["Email", "Current role", "Academic background", "Notice period"]) {
-      await userEvent.click(screen.getByRole("button", { name: `Dismiss ${label}` }));
-    }
-
-    const confirmBtn = screen.getByRole("button", { name: "Confirm & make v4 active" });
-    expect(confirmBtn).toBeDisabled();
-    expect(screen.getByText(/at least one cv field/i)).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Undo dismiss Email" }));
-    expect(confirmBtn).toBeEnabled();
-  });
-
-  it("confirms with the manager's missing-field choices", async () => {
+  it("confirms with the manager's missing-field and cover date choices", async () => {
     const onConfirm = vi.fn();
-    render(<ReviewConfirm draft={draft} onConfirm={onConfirm} onCancel={vi.fn()} />);
+    renderWithTooltips(<ReviewConfirm draft={draft} onConfirm={onConfirm} onCancel={vi.fn()} />);
     await userEvent.click(within(rowFor("Notice period")).getByRole("radio", { name: "Remove line" }));
+
+    // Change cover date format
+    await userEvent.click(screen.getByRole("combobox", { name: "Cover date format" }));
+    await userEvent.click(screen.getByRole("option", { name: /DD\/MM\/YYYY/i }));
+
     await userEvent.click(screen.getByRole("button", { name: "Confirm & make v4 active" }));
 
     const confirmed: TemplateDraft = onConfirm.mock.calls[0][0];
     expect(confirmed.fields.find((f) => f.key === "d-notice")?.rule).toBe("remove_line");
-    expect(confirmed.fields.find((f) => f.key === "f-email")?.rule).toBe("leave_blank");
+    expect(confirmed.dateFormat).toBe("DD/MM/YYYY");
   });
 
-  it("surfaces detected date format and generator instructions", () => {
-    render(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
-    expect(screen.getByText("D MMMM YYYY")).toBeInTheDocument();
-    expect(screen.getByText(/List education oldest first/)).toBeInTheDocument();
-  });
-
-  it("carries over the active field's rule and updates dropped labels on rematch", async () => {
-    render(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
-    expect(screen.getByText("Not in the new template: Family status")).toBeInTheDocument();
+  it("carries over the active field's rule and removes the Removed row when rematched", async () => {
+    renderWithTooltips(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByText(/In v3, not in this template/i)).toBeInTheDocument();
     expect(within(rowFor("Notice period")).getByRole("radio", { name: "Keep blank" })).toBeChecked();
 
     await userEvent.click(within(rowFor("Notice period")).getByRole("combobox"));
     await userEvent.click(screen.getByRole("option", { name: "Family status" }));
 
     expect(within(rowFor("Notice period")).getByRole("radio", { name: "Remove line" })).toBeChecked();
-    expect(screen.queryByText(/Not in the new template:/)).not.toBeInTheDocument();
-  });
-
-  it("cancels and keeps the active version", async () => {
-    const onCancel = vi.fn();
-    render(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={onCancel} />);
-    await userEvent.click(screen.getByRole("button", { name: "Cancel · keep v3" }));
-    expect(onCancel).toHaveBeenCalledOnce();
-  });
-
-  it("shows a multi-place indicator when a field fills multiple locations", () => {
-    const multiDraft: TemplateDraft = {
-      ...draft,
-      fields: draft.fields.map((f) =>
-        f.key === "d-role" ? { ...f, targetCount: 2 } : f,
-      ),
-    };
-    render(<ReviewConfirm draft={multiDraft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
-
-    expect(within(rowFor("Current role")).getByText("Single value · 2 places")).toBeInTheDocument();
-    expect(within(rowFor("Notice period")).getByText("Single value")).toBeInTheDocument();
-    expect(within(rowFor("Notice period")).queryByText(/places/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/In v3, not in this template/i)).not.toBeInTheDocument();
   });
 
   it("clears a restored field's match on Undo if another field claimed that active key", async () => {
     const onConfirm = vi.fn();
-    render(<ReviewConfirm draft={draft} onConfirm={onConfirm} onCancel={vi.fn()} />);
+    renderWithTooltips(<ReviewConfirm draft={draft} onConfirm={onConfirm} onCancel={vi.fn()} />);
 
-    // Dismiss Current role (matched to f-position), reassign Notice period to Current position,
-    // then Undo dismiss on Current role -> Current role must drop f-position to preserve 1:1 uniqueness.
     await userEvent.click(screen.getByRole("button", { name: "Dismiss Current role" }));
     await userEvent.click(within(rowFor("Notice period")).getByRole("combobox"));
     await userEvent.click(screen.getByRole("option", { name: "Current position" }));
@@ -265,5 +396,78 @@ describe("Review & confirm a template draft", () => {
     const confirmed: TemplateDraft = onConfirm.mock.calls[0][0];
     expect(confirmed.fields.find((f) => f.key === "d-notice")?.matchedKey).toBe("f-position");
     expect(confirmed.fields.find((f) => f.key === "d-role")?.matchedKey).toBeNull();
+  });
+
+  it("supports Edit rules mode: zero changes disables Save, restoring dismissed items and toggling rules enables Save as v6", async () => {
+    const onSaveRevision = vi.fn();
+    const onDirtyChange = vi.fn();
+    renderWithTooltips(
+      <ReviewConfirm
+        mode="edit"
+        editSchema={editSchema}
+        onSaveRevision={onSaveRevision}
+        onCancel={vi.fn()}
+        onDirtyChange={onDirtyChange}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: "Edit rules · v5" })).toBeInTheDocument();
+    expect(screen.getByText(/Same \.docx as v5, no AI needed/i)).toBeInTheDocument();
+    const saveBtn = screen.getByRole("button", { name: "Save as v6" });
+    expect(saveBtn).toBeDisabled();
+    expect(screen.getByText("No changes yet")).toBeInTheDocument();
+
+    // Flip Education rule -> enables Save and shows Changed from v5
+    await userEvent.click(within(rowFor("Education")).getByRole("radio", { name: "Remove section" }));
+    expect(within(rowFor("Education")).getByText("Changed from v5")).toBeInTheDocument();
+    expect(saveBtn).toBeEnabled();
+    expect(screen.getByText("1 change")).toBeInTheDocument();
+
+    // Expand Dismissed (1) in Fields card and restore Hobbies
+    const dismissedFieldsTriggers = screen.getAllByRole("button", { name: /Dismissed \(1\)/i });
+    await userEvent.click(dismissedFieldsTriggers[0]!);
+    await userEvent.click(screen.getByRole("button", { name: "Restore Hobbies" }));
+    expect(screen.getByText("2 changes")).toBeInTheDocument();
+
+    // Expand Dismissed (1) in Instructions card and restore instruction
+    await userEvent.click(screen.getByRole("button", { name: /Dismissed \(1\)/i }));
+    await userEvent.click(screen.getByRole("button", { name: /Restore instruction Only the last 10 years/i }));
+    expect(screen.getByText("3 changes")).toBeInTheDocument();
+
+    await userEvent.click(saveBtn);
+    expect(onSaveRevision).toHaveBeenCalledWith({
+      fields: [
+        { key: "f-email", rule: "leave_blank", dismissed: false },
+        { key: "f-education", rule: "remove_line", dismissed: false },
+        { key: "f-hobbies", rule: "remove_line", dismissed: false },
+        { key: "f-comments", rule: "leave_blank", dismissed: false },
+      ],
+      instructions: [
+        { id: "inst_1", dismissed: false },
+        { id: "inst_2", dismissed: false },
+      ],
+      dateFormat: null,
+    });
+  });
+
+  it("renders a 409 conflict alert with recovery button when active version drifted", async () => {
+    const onReloadActive = vi.fn();
+    renderWithTooltips(
+      <ReviewConfirm
+        mode="edit"
+        editSchema={editSchema}
+        onSaveRevision={vi.fn()}
+        onCancel={vi.fn()}
+        onReloadActive={onReloadActive}
+        conflict={{
+          activeVersionNumber: 6,
+          message: "v6 became active while you were reviewing. Nothing was saved.",
+        }}
+      />,
+    );
+
+    expect(screen.getByText(/v6 became active while you were reviewing/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Start again from v6" }));
+    expect(onReloadActive).toHaveBeenCalledOnce();
   });
 });

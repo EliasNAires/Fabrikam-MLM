@@ -1,17 +1,17 @@
 "use client";
 
-import { Layers, Loader2, TriangleAlert, Upload } from "lucide-react";
+import { Download, Layers, Loader2, TriangleAlert, Upload } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
-import { useFilePicker } from "@/components/file-picker";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { Dropzone } from "@/components/dropzone";
 import { FileIcon } from "@/components/file-icon";
+import { useFilePicker } from "@/components/file-picker";
 import { EmptyState, PageHeader } from "@/components/kit";
 import { LeaveGuardDialog } from "@/components/leave-guard-dialog";
 import { useSession } from "@/components/session";
-import { ReviewConfirm } from "@/components/templates/review-confirm";
+import { ReviewConfirm, type ReviewConflict } from "@/components/templates/review-confirm";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -26,26 +26,40 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   cancelTemplateDraft,
   confirmTemplateDraft,
+  downloadTemplateFile,
   DraftExpiredError,
+  getTemplateEditSchema,
   listTemplates,
   reactivateTemplate,
+  rebaseTemplateDraft,
+  saveTemplateRevision,
   TemplateParseError,
+  TemplateVersionConflictError,
   uploadTemplate,
 } from "@/lib/data";
 import { formatDate, plural } from "@/lib/format";
-import type { TemplateDraft, TemplateVersion } from "@/lib/types";
+import type { TemplateDraft, TemplateEditSchema, TemplateVersion } from "@/lib/types";
 import { useDocumentTitle } from "@/lib/use-document-title";
 import { useLeaveGuard } from "@/lib/use-leave-guard";
 import { useResource } from "@/lib/use-resource";
+import { cn } from "@/lib/utils";
 
-type UploadState =
+type ScreenMode =
   | { kind: "idle" }
   | { kind: "parsing"; fileName: string }
   | { kind: "error"; message: string }
-  | { kind: "draft"; draft: TemplateDraft };
+  | { kind: "draft"; draft: TemplateDraft; conflict: ReviewConflict | null }
+  | { kind: "edit"; schema: TemplateEditSchema; dirtyCount: number; conflict: ReviewConflict | null };
+
+function versionedDownloadName(fileName: string, versionNumber: number): string {
+  const cleaned = fileName.trim() || "template.docx";
+  const stem = cleaned.toLowerCase().endsWith(".docx") ? cleaned.slice(0, -5) : cleaned;
+  return `${stem} (v${versionNumber}).docx`;
+}
 
 /** Screens 08, 08b and 09, plus states F (parse error) and G (reading the template). */
 export function TemplatesScreen() {
@@ -79,49 +93,108 @@ export function TemplatesScreen() {
 function ManageTemplates() {
   const { expired, reportError } = useSession();
   const { data: versions, error: loadError, reload } = useResource(listTemplates, reportError);
-  const [upload, setUpload] = useState<UploadState>({ kind: "idle" });
+  const [mode, setMode] = useState<ScreenMode>({ kind: "idle" });
+  const [loadingEditId, setLoadingEditId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [toReactivate, setToReactivate] = useState<TemplateVersion | null>(null);
   const [reactivating, setReactivating] = useState(false);
   const [reactivateError, setReactivateError] = useState<string | null>(null);
 
   const active = versions?.find((v) => v.status === "active");
 
-  // The draft only lives in this tab until it's confirmed.
-  const draftVersion = upload.kind === "draft" ? upload.draft.versionNumber : 0;
-  const activeVersionForDraft =
-    upload.kind === "draft" ? (upload.draft.activeVersionNumber ?? active?.versionNumber ?? null) : null;
+  const shouldGuardLeave =
+    !expired && (mode.kind === "draft" || (mode.kind === "edit" && mode.dirtyCount > 0));
+
+  const leaveCopy =
+    mode.kind === "edit"
+      ? {
+          title: "Leave without saving your changes?",
+          body: `Your ${plural(mode.dirtyCount, "change")} to v${mode.schema.versionNumber}'s rules aren't saved. If you leave, v${mode.schema.versionNumber} stays active as it is.`,
+          stayLabel: "Keep editing",
+          leaveLabel: "Discard changes and leave",
+        }
+      : {
+          title: `Leave without confirming v${mode.kind === "draft" ? mode.draft.versionNumber : 0}?`,
+          body: `This draft isn't saved. If you leave, ${
+            mode.kind === "draft" && (mode.draft.activeVersionNumber || active?.versionNumber)
+              ? `v${mode.draft.activeVersionNumber || active?.versionNumber} stays the active template`
+              : "no template is activated"
+          } and you'll need to upload the file again.`,
+          stayLabel: "Keep reviewing",
+          leaveLabel: "Discard draft and leave",
+        };
+
   const leaveGuard = useLeaveGuard({
-    when: upload.kind === "draft" && !expired,
-    copy: {
-      title: `Leave without confirming v${draftVersion}?`,
-      body: `This draft isn't saved. If you leave, ${activeVersionForDraft ? `v${activeVersionForDraft} stays the active template` : "no template is activated"} and you'll need to upload the file again.`,
-      stayLabel: "Keep reviewing",
-      leaveLabel: "Discard draft and leave",
-    },
+    when: shouldGuardLeave,
+    copy: leaveCopy,
   });
 
   const parse = async (file: File) => {
-    setUpload({ kind: "parsing", fileName: file.name });
+    setActionError(null);
+    setMode({ kind: "parsing", fileName: file.name });
     try {
-      setUpload({ kind: "draft", draft: await uploadTemplate(file) });
+      setMode({ kind: "draft", draft: await uploadTemplate(file), conflict: null });
     } catch (error) {
-      setUpload({ kind: "error", message: error instanceof TemplateParseError ? error.message : reportError(error) });
+      setMode({
+        kind: "error",
+        message: error instanceof TemplateParseError ? error.message : reportError(error),
+      });
     }
   };
 
-  if (upload.kind === "draft") {
+  const openEditRules = async (version: TemplateVersion) => {
+    setActionError(null);
+    setLoadingEditId(version.id);
+    try {
+      const schema = await getTemplateEditSchema(version.id);
+      setMode({ kind: "edit", schema, dirtyCount: 0, conflict: null });
+    } catch (error) {
+      setActionError(reportError(error));
+      reload();
+    } finally {
+      setLoadingEditId(null);
+    }
+  };
+
+  if (mode.kind === "draft") {
     return (
-      <AppShell breadcrumbs={[{ label: "Report templates" }, { label: `v${upload.draft.versionNumber} draft` }]}>
+      <AppShell breadcrumbs={[{ label: "Report templates" }, { label: "Review & confirm" }]}>
         <LeaveGuardDialog {...leaveGuard} />
         <ReviewConfirm
-          draft={upload.draft}
+          key={mode.draft.draftId}
+          mode="new"
+          draft={mode.draft}
+          conflict={mode.conflict}
           onCancel={async () => {
-            const draftId = upload.draft.draftId;
-            setUpload({ kind: "idle" });
+            const draftId = mode.draft.draftId;
+            setMode({ kind: "idle" });
             try {
               await cancelTemplateDraft(draftId);
             } catch (error) {
               reportError(error);
+            }
+          }}
+          onRebase={async () => {
+            try {
+              const rebased = await rebaseTemplateDraft(mode.draft.draftId);
+              setMode({ kind: "draft", draft: rebased, conflict: null });
+              reload();
+            } catch (error) {
+              if (error instanceof DraftExpiredError) {
+                setMode({ kind: "error", message: error.message });
+                return;
+              }
+              setMode((prev) =>
+                prev.kind === "draft"
+                  ? {
+                      ...prev,
+                      conflict: {
+                        activeVersionNumber: prev.conflict?.activeVersionNumber ?? 0,
+                        message: reportError(error),
+                      },
+                    }
+                  : prev,
+              );
             }
           }}
           onConfirm={async (draft) => {
@@ -130,13 +203,94 @@ function ManageTemplates() {
               version = await confirmTemplateDraft(draft);
             } catch (error) {
               if (error instanceof DraftExpiredError) {
-                setUpload({ kind: "error", message: error.message });
+                setMode({ kind: "error", message: error.message });
+                return;
+              }
+              if (error instanceof TemplateVersionConflictError) {
+                setMode((prev) =>
+                  prev.kind === "draft"
+                    ? {
+                        ...prev,
+                        conflict: {
+                          activeVersionNumber: error.activeVersionNumber,
+                          message: error.message,
+                        },
+                      }
+                    : prev,
+                );
                 return;
               }
               throw new Error(reportError(error));
             }
-            setUpload({ kind: "idle" });
-            toast.success(`Template v${version.versionNumber} is now active`);
+            setMode({ kind: "idle" });
+            toast.success(
+              `v${version.versionNumber} is active. Existing reports keep their version until regenerated.`,
+            );
+            reload();
+          }}
+        />
+      </AppShell>
+    );
+  }
+
+  if (mode.kind === "edit") {
+    return (
+      <AppShell breadcrumbs={[{ label: "Report templates" }, { label: "Edit rules" }]}>
+        <LeaveGuardDialog {...leaveGuard} />
+        <ReviewConfirm
+          key={`${mode.schema.templateId}-v${mode.schema.versionNumber}`}
+          mode="edit"
+          editSchema={mode.schema}
+          conflict={mode.conflict}
+          onDirtyChange={(dirtyCount) =>
+            setMode((prev) =>
+              prev.kind === "edit" && prev.dirtyCount !== dirtyCount ? { ...prev, dirtyCount } : prev,
+            )
+          }
+          onCancel={() => setMode({ kind: "idle" })}
+          onReloadActive={async () => {
+            try {
+              const freshVersions = await listTemplates();
+              const latestActive = freshVersions.find((v) => v.status === "active");
+              if (!latestActive) {
+                setMode({ kind: "idle" });
+                reload();
+                return;
+              }
+              const schema = await getTemplateEditSchema(latestActive.id);
+              setMode({ kind: "edit", schema, dirtyCount: 0, conflict: null });
+              reload();
+            } catch (error) {
+              setActionError(reportError(error));
+              setMode({ kind: "idle" });
+              reload();
+            }
+          }}
+          onSaveRevision={async (payload) => {
+            let version;
+            try {
+              version = await saveTemplateRevision(mode.schema.templateId, payload);
+            } catch (error) {
+              if (error instanceof TemplateVersionConflictError) {
+                setMode((prev) =>
+                  prev.kind === "edit"
+                    ? {
+                        ...prev,
+                        conflict: {
+                          activeVersionNumber: error.activeVersionNumber,
+                          message: error.message,
+                        },
+                      }
+                    : prev,
+                );
+                return;
+              }
+              throw new Error(reportError(error));
+            }
+            setMode({ kind: "idle" });
+            toast.success(
+              `v${version.versionNumber} is active. Existing reports keep their version until regenerated.`,
+            );
             reload();
           }}
         />
@@ -152,9 +306,11 @@ function ManageTemplates() {
       />
 
       <div className="mt-5 space-y-5">
-        {upload.kind === "parsing" && <ReadingTemplate fileName={upload.fileName} activeVersion={active?.versionNumber} />}
-        {upload.kind === "error" && <UploadError message={upload.message} onFile={parse} />}
-        {upload.kind === "idle" && (
+        {mode.kind === "parsing" && (
+          <ReadingTemplate fileName={mode.fileName} activeVersion={active?.versionNumber} />
+        )}
+        {mode.kind === "error" && <UploadError message={mode.message} onFile={parse} />}
+        {mode.kind === "idle" && (
           <Dropzone
             title="Upload a new template"
             body="Use the Word document exactly as Fabrikam writes it. You'll review every field before anything changes."
@@ -163,6 +319,13 @@ function ManageTemplates() {
             accept=".docx"
             onFiles={(files) => parse(files[0]!)}
           />
+        )}
+
+        {actionError && (
+          <Alert className="border-danger-border bg-danger-bg text-danger">
+            <TriangleAlert strokeWidth={1.8} />
+            <AlertDescription className="text-danger">{actionError}</AlertDescription>
+          </Alert>
         )}
 
         {loadError ? (
@@ -182,7 +345,14 @@ function ManageTemplates() {
             No report template has been uploaded yet. Upload Fabrikam&apos;s Word template above to create v1.
           </div>
         ) : (
-          <VersionsTable versions={versions} onReactivate={setToReactivate} />
+          <VersionsTable
+            versions={versions}
+            loadingEditId={loadingEditId}
+            disableEdit={mode.kind !== "idle"}
+            onEdit={openEditRules}
+            onReactivate={setToReactivate}
+            onReportError={reportError}
+          />
         )}
         <p className="text-xs text-muted-foreground">
           Reports keep the template they were made with. Regenerating a report uses the active template.
@@ -200,7 +370,9 @@ function ManageTemplates() {
       >
         <AlertDialogContent className="sm:max-w-[480px]">
           <AlertDialogHeader className="text-left">
-            <AlertDialogTitle className="text-lg">Make v{toReactivate?.versionNumber} the active template?</AlertDialogTitle>
+            <AlertDialogTitle className="text-lg">
+              Make v{toReactivate?.versionNumber} the active template?
+            </AlertDialogTitle>
             <AlertDialogDescription>
               New reports and regenerated reports will use v{toReactivate?.versionNumber}. Reports that already exist
               stay as they are.
@@ -221,7 +393,9 @@ function ManageTemplates() {
                 setReactivateError(null);
                 try {
                   await reactivateTemplate(toReactivate.id);
-                  toast.success(`Template v${toReactivate.versionNumber} is now active`);
+                  toast.success(
+                    `v${toReactivate.versionNumber} is active. Existing reports keep their version until regenerated.`,
+                  );
                   setToReactivate(null);
                   reload();
                 } catch (error) {
@@ -241,61 +415,165 @@ function ManageTemplates() {
   );
 }
 
-function VersionsTable({ versions, onReactivate }: { versions: TemplateVersion[]; onReactivate: (v: TemplateVersion) => void }) {
+function VersionsTable({
+  versions,
+  loadingEditId,
+  disableEdit,
+  onEdit,
+  onReactivate,
+  onReportError,
+}: {
+  versions: TemplateVersion[];
+  loadingEditId: string | null;
+  disableEdit: boolean;
+  onEdit: (v: TemplateVersion) => void;
+  onReactivate: (v: TemplateVersion) => void;
+  onReportError: (error: unknown) => string;
+}) {
+  const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
+  const [failedDownloads, setFailedDownloads] = useState<Set<string>>(new Set());
+
+  const handleDownload = async (v: TemplateVersion) => {
+    setDownloadingIds((prev) => new Set(prev).add(v.id));
+    setFailedDownloads((prev) => {
+      const next = new Set(prev);
+      next.delete(v.id);
+      return next;
+    });
+    try {
+      await downloadTemplateFile(v.id, versionedDownloadName(v.fileName, v.versionNumber));
+    } catch (error) {
+      onReportError(error);
+      setFailedDownloads((prev) => new Set(prev).add(v.id));
+    } finally {
+      setDownloadingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(v.id);
+        return next;
+      });
+    }
+  };
+
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
-      <Table>
+      <Table className="w-full table-fixed">
         <TableHeader>
           <TableRow className="bg-background hover:bg-background">
-            <TableHead className="pl-4">Version</TableHead>
-            <TableHead>Status</TableHead>
-            <TableHead>File</TableHead>
-            <TableHead>Fields</TableHead>
-            <TableHead>Reports</TableHead>
-            <TableHead>Uploaded by</TableHead>
-            <TableHead>
+            <TableHead className="w-[136px] pl-4">Version</TableHead>
+            <TableHead>Template file</TableHead>
+            <TableHead className="w-[176px]">Created by</TableHead>
+            <TableHead className="w-20 text-right">Reports</TableHead>
+            <TableHead className="w-[152px] px-3 text-right">
               <span className="sr-only">Actions</span>
             </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {versions.map((v) => (
-            <TableRow key={v.id} className="hover:bg-transparent">
-              <TableCell className="py-3 pl-4 font-semibold">v{v.versionNumber}</TableCell>
-              <TableCell>
-                {v.status === "active" ? (
-                  <Badge tone="success" dot>
-                    Active
-                  </Badge>
-                ) : (
-                  <Badge tone="neutral">Archived</Badge>
-                )}
-              </TableCell>
-              <TableCell>
-                <span className="flex items-center gap-2.5">
-                  <FileIcon type="docx" />
-                  {v.fileName}
-                </span>
-              </TableCell>
-              <TableCell className="text-muted-foreground">{plural(v.fieldCount, "field")}</TableCell>
-              <TableCell className="tabular-nums text-muted-foreground">
-                {v.reportCount > 0 ? plural(v.reportCount, "report") : "0"}
-              </TableCell>
-              <TableCell>
-                <p className="text-[13px]">{v.uploadedByName}</p>
-                <p className="text-xs text-muted-foreground">{formatDate(v.createdAt)}</p>
-              </TableCell>
-              <TableCell className="pr-4 text-right">
-                {v.status === "active" ? (
-                  <span className="text-xs text-muted-foreground">Used for new reports</span>
-                ) : (
-                  <Button variant="outline" size="sm" onClick={() => onReactivate(v)}>
-                    Reactivate
-                  </Button>
-                )}
-              </TableCell>
-            </TableRow>
-          ))}
+          {versions.map((v) => {
+            const downloading = downloadingIds.has(v.id);
+            const downloadFailed = failedDownloads.has(v.id);
+            const isLoadingEdit = loadingEditId === v.id;
+            const editBlocked = disableEdit || isLoadingEdit;
+            return (
+              <TableRow key={v.id} className="hover:bg-transparent">
+                <TableCell className="py-3 pl-4 align-top">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-medium">v{v.versionNumber}</span>
+                    {v.status === "active" ? (
+                      <Badge tone="success" dot>
+                        Active
+                      </Badge>
+                    ) : (
+                      <Badge tone="neutral">Archived</Badge>
+                    )}
+                  </div>
+                </TableCell>
+                <TableCell className="py-3 align-top">
+                  <div className="min-w-0">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="flex min-w-0 items-center gap-2">
+                          <FileIcon type="docx" />
+                          <span className="truncate text-sm">{v.fileName}</span>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>{v.fileName}</TooltipContent>
+                    </Tooltip>
+                    <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                      {plural(v.fieldCount, "field")}
+                      {v.derivedFromVersion ? ` · Rules edited from v${v.derivedFromVersion}` : ""}
+                    </p>
+                  </div>
+                </TableCell>
+                <TableCell className="py-3 align-top">
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <p className="truncate text-[13px]">{v.createdByEmail || v.uploadedByName}</p>
+                    </TooltipTrigger>
+                    <TooltipContent>{v.createdByEmail || v.uploadedByName}</TooltipContent>
+                  </Tooltip>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{formatDate(v.createdAt)}</p>
+                </TableCell>
+                <TableCell className="py-3 text-right align-top tabular-nums text-muted-foreground">
+                  {v.reportCount}
+                </TableCell>
+                <TableCell className="px-3 py-3 text-right align-top">
+                  <div className="flex items-center justify-end gap-1">
+                    {v.status === "active" ? (
+                      disableEdit ? (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="inline-flex">
+                              <Button variant="outline" size="sm" disabled>
+                                Edit rules
+                              </Button>
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent>Finish or cancel the template draft first</TooltipContent>
+                        </Tooltip>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={editBlocked}
+                          onClick={() => onEdit(v)}
+                        >
+                          {isLoadingEdit && <Loader2 className="animate-spin" />}
+                          Edit rules
+                        </Button>
+                      )
+                    ) : (
+                      <Button variant="outline" size="sm" onClick={() => onReactivate(v)}>
+                        Reactivate
+                      </Button>
+                    )}
+
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className={cn("size-[30px]", downloadFailed && "text-danger")}
+                          aria-label={`Download v${v.versionNumber} .docx`}
+                          disabled={downloading}
+                          onClick={() => handleDownload(v)}
+                        >
+                          {downloading ? (
+                            <Loader2 className="size-4 animate-spin" strokeWidth={1.8} />
+                          ) : (
+                            <Download className="size-4" strokeWidth={1.8} />
+                          )}
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {downloadFailed ? "Couldn't download. Try again." : "Download .docx"}
+                      </TooltipContent>
+                    </Tooltip>
+                  </div>
+                </TableCell>
+              </TableRow>
+            );
+          })}
         </TableBody>
       </Table>
     </div>

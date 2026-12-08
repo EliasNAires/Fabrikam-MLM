@@ -53,6 +53,8 @@ export interface TemplateVersion {
   fieldCount: number;
   reportCount: number;
   uploadedByName: string;
+  createdByEmail: string;
+  derivedFromVersion?: number | null;
   createdAt: string; // ISO date
 }
 
@@ -61,11 +63,21 @@ export type MissingRule = "leave_blank" | "remove_line";
 export type FieldLock = "contact" | "manual" | null;
 export type FieldKind = "single" | "list" | "section_list" | "section_nested";
 export type MatchKind = "same_label" | "suggested" | "new";
+export type InstructionType = "formatting" | "ordering" | "content_guidance";
+
+export interface InstructionScope {
+  sectionKey: string | null;
+  fieldKey: string | null;
+  label: string | null;
+}
 
 export interface DraftInstruction {
   id: string;
+  type: InstructionType;
+  scope: InstructionScope;
   text: string;
   anchors: string[];
+  dismissed?: boolean;
 }
 
 export interface DraftField {
@@ -90,7 +102,7 @@ export interface TemplateDraft {
   versionNumber: number;
   fileName: string;
   activeVersionNumber: number;
-  /** Detected cover date format from the template (e.g. "D MMMM YYYY"), or null if none. */
+  /** Detected or selected cover date format (e.g. "D MMMM YYYY"), or null if default. */
   dateFormat: string | null;
   /** Generator instructions detected in the template (applied during generation, never printed). */
   instructions: DraftInstruction[];
@@ -99,6 +111,36 @@ export interface TemplateDraft {
   activeFields: { key: string; label: string; rule: MissingRule }[];
   /** Active-version fields with no match in the draft. */
   droppedLabels: string[];
+}
+
+export interface TemplateEditField {
+  key: string;
+  label: string;
+  kind: FieldKind;
+  kindLabel: string;
+  section?: string | null;
+  lock: FieldLock;
+  rule: MissingRule;
+  placeholder?: string | null;
+  targetCount?: number;
+  dismissed: boolean;
+}
+
+export interface TemplateEditSchema {
+  templateId: string;
+  versionNumber: number;
+  nextVersionNumber: number;
+  fileName: string;
+  dateFormatDetected: string | null;
+  dateFormat: string | null;
+  fields: TemplateEditField[];
+  instructions: DraftInstruction[];
+}
+
+export interface TemplateRevisionPayload {
+  fields: { key: string; rule: MissingRule; dismissed: boolean }[];
+  instructions: { id: string; dismissed: boolean }[];
+  dateFormat: string | null;
 }
 
 /** Live state of one file uploaded in this browser session (not saved unless ready). */

@@ -279,6 +279,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/templates/drafts/{draft_id}/rebase": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rebase Template Draft */
+        post: operations["rebase_template_draft_api_templates_drafts__draft_id__rebase_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/templates/drafts/{draft_id}": {
         parameters: {
             query?: never;
@@ -307,6 +324,57 @@ export interface paths {
         put?: never;
         /** Confirm Template Draft */
         post: operations["confirm_template_draft_api_templates_drafts__draft_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{template_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Template File */
+        get: operations["download_template_file_api_templates__template_id__file_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{template_id}/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Template Edit Schema */
+        get: operations["get_template_edit_schema_api_templates__template_id__schema_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/templates/{template_id}/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Template Revision */
+        post: operations["create_template_revision_api_templates__template_id__revisions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -429,6 +497,8 @@ export interface components {
             fields: components["schemas"]["ConfirmFieldPayload"][];
             /** Instruction Ids */
             instruction_ids?: string[];
+            /** Date Format */
+            date_format?: string | null;
         };
         /** CreatePositionRequest */
         CreatePositionRequest: {
@@ -436,6 +506,15 @@ export interface components {
             job_title: string;
             /** Hiring Company */
             hiring_company: string;
+        };
+        /** CreateTemplateRevisionRequest */
+        CreateTemplateRevisionRequest: {
+            /** Fields */
+            fields: components["schemas"]["RevisionFieldPayload"][];
+            /** Instructions */
+            instructions?: components["schemas"]["RevisionInstructionPayload"][];
+            /** Date Format */
+            date_format?: string | null;
         };
         /** DraftFieldResponse */
         DraftFieldResponse: {
@@ -475,10 +554,53 @@ export interface components {
         DraftInstructionResponse: {
             /** Id */
             id: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "formatting" | "ordering" | "content_guidance";
+            scope: components["schemas"]["InstructionScopeResponse"];
             /** Text */
             text: string;
             /** Anchors */
             anchors: string[];
+            /**
+             * Dismissed
+             * @default false
+             */
+            dismissed: boolean;
+        };
+        /** EditFieldResponse */
+        EditFieldResponse: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "single" | "list" | "section_list" | "section_nested";
+            /** Kind Label */
+            kind_label: string;
+            /** Section */
+            section: string | null;
+            /** Lock */
+            lock: ("contact" | "manual") | null;
+            /**
+             * Rule
+             * @enum {string}
+             */
+            rule: "leave_blank" | "remove_line";
+            /** Placeholder */
+            placeholder?: string | null;
+            /** Target Count */
+            target_count: number;
+            /**
+             * Dismissed
+             * @default false
+             */
+            dismissed: boolean;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -502,6 +624,15 @@ export interface components {
              * @enum {string}
              */
             blob: "ok" | "error";
+        };
+        /** InstructionScopeResponse */
+        InstructionScopeResponse: {
+            /** Section Key */
+            section_key?: string | null;
+            /** Field Key */
+            field_key?: string | null;
+            /** Label */
+            label?: string | null;
         };
         /** LoginRequest */
         LoginRequest: {
@@ -578,6 +709,31 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** RevisionFieldPayload */
+        RevisionFieldPayload: {
+            /** Key */
+            key: string;
+            /**
+             * Rule
+             * @enum {string}
+             */
+            rule: "leave_blank" | "remove_line";
+            /**
+             * Dismissed
+             * @default false
+             */
+            dismissed: boolean;
+        };
+        /** RevisionInstructionPayload */
+        RevisionInstructionPayload: {
+            /** Id */
+            id: string;
+            /**
+             * Dismissed
+             * @default false
+             */
+            dismissed: boolean;
+        };
         /** TemplateDraftResponse */
         TemplateDraftResponse: {
             /** Draft Id */
@@ -598,6 +754,28 @@ export interface components {
             active_fields: components["schemas"]["ActiveFieldOptionResponse"][];
             /** Dropped Labels */
             dropped_labels: string[];
+        };
+        /** TemplateEditSchemaResponse */
+        TemplateEditSchemaResponse: {
+            /**
+             * Template Id
+             * Format: uuid
+             */
+            template_id: string;
+            /** Version Number */
+            version_number: number;
+            /** Next Version Number */
+            next_version_number: number;
+            /** File Name */
+            file_name: string;
+            /** Date Format Detected */
+            date_format_detected: string | null;
+            /** Date Format */
+            date_format: string | null;
+            /** Fields */
+            fields: components["schemas"]["EditFieldResponse"][];
+            /** Instructions */
+            instructions: components["schemas"]["DraftInstructionResponse"][];
         };
         /** TemplateVersionResponse */
         TemplateVersionResponse: {
@@ -621,6 +799,10 @@ export interface components {
             report_count: number;
             /** Uploaded By Name */
             uploaded_by_name: string;
+            /** Created By Email */
+            created_by_email: string;
+            /** Derived From Version */
+            derived_from_version?: number | null;
             /**
              * Created At
              * Format: date-time
@@ -1247,6 +1429,37 @@ export interface operations {
             };
         };
     };
+    rebase_template_draft_api_templates_drafts__draft_id__rebase_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateDraftResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     cancel_template_draft_api_templates_drafts__draft_id__delete: {
         parameters: {
             query?: never;
@@ -1288,6 +1501,103 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ConfirmTemplateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_template_file_api_templates__template_id__file_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_template_edit_schema_api_templates__template_id__schema_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateEditSchemaResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_template_revision_api_templates__template_id__revisions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTemplateRevisionRequest"];
             };
         };
         responses: {

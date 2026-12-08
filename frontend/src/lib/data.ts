@@ -5,11 +5,15 @@ import type { components } from "./api-types";
 import type {
   CandidateRow,
   DraftField,
+  DraftInstruction,
   JobState,
   PositionDetail,
   PositionSummary,
   ReportStatus,
   TemplateDraft,
+  TemplateEditField,
+  TemplateEditSchema,
+  TemplateRevisionPayload,
   TemplateVersion,
   User,
 } from "./types";
@@ -54,6 +58,16 @@ export class DraftExpiredError extends Error {
   }
 }
 
+/** Another template version became active while reviewing or editing rules (409). */
+export class TemplateVersionConflictError extends Error {
+  constructor(
+    readonly activeVersionNumber: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /** Result of enqueueing a batch of CV PDFs (pre-AI rejected files are isolated per clientId). */
 export interface UploadBatchResult {
   accepted: string[];
@@ -86,6 +100,9 @@ type ApiCandidateRow = components["schemas"]["CandidateRowResponse"];
 type ApiTemplateVersion = components["schemas"]["TemplateVersionResponse"];
 type ApiTemplateDraft = components["schemas"]["TemplateDraftResponse"];
 type ApiDraftField = components["schemas"]["DraftFieldResponse"];
+type ApiDraftInstruction = components["schemas"]["DraftInstructionResponse"];
+type ApiTemplateEditSchema = components["schemas"]["TemplateEditSchemaResponse"];
+type ApiEditField = components["schemas"]["EditFieldResponse"];
 
 function mapUser(u: ApiUser): User {
   return { id: u.id, email: u.email, name: u.name, role: u.role };
@@ -135,7 +152,24 @@ function mapTemplateVersion(t: ApiTemplateVersion): TemplateVersion {
     fieldCount: t.field_count,
     reportCount: t.report_count,
     uploadedByName: t.uploaded_by_name,
+    createdByEmail: t.created_by_email,
+    derivedFromVersion: t.derived_from_version ?? null,
     createdAt: t.created_at,
+  };
+}
+
+function mapDraftInstruction(inst: ApiDraftInstruction): DraftInstruction {
+  return {
+    id: inst.id,
+    type: inst.type,
+    scope: {
+      sectionKey: inst.scope.section_key ?? null,
+      fieldKey: inst.scope.field_key ?? null,
+      label: inst.scope.label ?? null,
+    },
+    text: inst.text,
+    anchors: inst.anchors,
+    dismissed: inst.dismissed ?? false,
   };
 }
 
@@ -162,11 +196,7 @@ function mapTemplateDraft(d: ApiTemplateDraft): TemplateDraft {
     fileName: d.file_name,
     activeVersionNumber: d.active_version_number,
     dateFormat: d.date_format,
-    instructions: d.instructions.map((inst) => ({
-      id: inst.id,
-      text: inst.text,
-      anchors: inst.anchors,
-    })),
+    instructions: d.instructions.map(mapDraftInstruction),
     fields: d.fields.map(mapDraftField),
     activeFields: d.active_fields.map((opt) => ({
       key: opt.key,
@@ -175,6 +205,50 @@ function mapTemplateDraft(d: ApiTemplateDraft): TemplateDraft {
     })),
     droppedLabels: d.dropped_labels,
   };
+}
+
+function mapEditField(f: ApiEditField): TemplateEditField {
+  return {
+    key: f.key,
+    label: f.label,
+    kind: f.kind,
+    kindLabel: f.kind_label,
+    section: f.section,
+    lock: f.lock,
+    rule: f.rule,
+    placeholder: f.placeholder ?? null,
+    targetCount: f.target_count,
+    dismissed: f.dismissed ?? false,
+  };
+}
+
+function mapTemplateEditSchema(s: ApiTemplateEditSchema): TemplateEditSchema {
+  return {
+    templateId: s.template_id,
+    versionNumber: s.version_number,
+    nextVersionNumber: s.next_version_number,
+    fileName: s.file_name,
+    dateFormatDetected: s.date_format_detected,
+    dateFormat: s.date_format,
+    fields: s.fields.map(mapEditField),
+    instructions: s.instructions.map(mapDraftInstruction),
+  };
+}
+
+function extractTemplateConflictError(error: unknown): TemplateVersionConflictError | null {
+  if (!error || typeof error !== "object" || !("detail" in error)) return null;
+  const detail = (error as { detail: unknown }).detail;
+  if (!detail || typeof detail !== "object") return null;
+  const activeVersionNumber =
+    "active_version_number" in detail &&
+    typeof (detail as { active_version_number: unknown }).active_version_number === "number"
+      ? (detail as { active_version_number: number }).active_version_number
+      : 0;
+  const message =
+    "message" in detail && typeof (detail as { message: unknown }).message === "string"
+      ? (detail as { message: string }).message
+      : `v${activeVersionNumber} became active while you were reviewing. Nothing was saved.`;
+  return new TemplateVersionConflictError(activeVersionNumber, message);
 }
 
 function extractTemplateParseError(error: unknown): TemplateParseError | null {
@@ -690,6 +764,30 @@ export async function cancelTemplateDraft(draftId: string): Promise<void> {
   }
 }
 
+export const templateDownloadUrl = (templateId: string) =>
+  `/api/templates/${templateId}/file`;
+
+export async function downloadTemplateFile(
+  templateId: string,
+  fallbackFileName: string,
+): Promise<void> {
+  await downloadFile(templateDownloadUrl(templateId), fallbackFileName);
+}
+
+export async function rebaseTemplateDraft(draftId: string): Promise<TemplateDraft> {
+  const { data, response, error } = await api.POST("/api/templates/drafts/{draft_id}/rebase", {
+    params: { path: { draft_id: draftId } },
+  });
+  assertAuthenticated(response);
+  if (response.status === 404 || response.status === 410) {
+    throw new DraftExpiredError(
+      extractErrorMessage(error, "This template draft expired. Please upload the .docx again."),
+    );
+  }
+  assertOk(response, error, "Unable to refresh draft against the active version.");
+  return mapTemplateDraft(data!);
+}
+
 export async function confirmTemplateDraft(draft: TemplateDraft): Promise<TemplateVersion> {
   const { data, response, error } = await api.POST("/api/templates/drafts/{draft_id}/confirm", {
     params: { path: { draft_id: draft.draftId } },
@@ -700,6 +798,7 @@ export async function confirmTemplateDraft(draft: TemplateDraft): Promise<Templa
         rule: field.rule,
       })),
       instruction_ids: draft.instructions.map((inst) => inst.id),
+      date_format: draft.dateFormat,
     },
   });
   assertAuthenticated(response);
@@ -708,7 +807,58 @@ export async function confirmTemplateDraft(draft: TemplateDraft): Promise<Templa
       extractErrorMessage(error, "This template draft expired. Please upload the .docx again."),
     );
   }
+  if (response.status === 409) {
+    throw (
+      extractTemplateConflictError(error) ??
+      new TemplateVersionConflictError(0, extractErrorMessage(error, "Active template changed."))
+    );
+  }
   assertOk(response, error, "Unable to confirm template.");
+  return mapTemplateVersion(data!);
+}
+
+export async function getTemplateEditSchema(templateId: string): Promise<TemplateEditSchema> {
+  const { data, response, error } = await api.GET("/api/templates/{template_id}/schema", {
+    params: { path: { template_id: templateId } },
+  });
+  assertAuthenticated(response);
+  if (response.status === 409) {
+    throw (
+      extractTemplateConflictError(error) ??
+      new TemplateVersionConflictError(0, extractErrorMessage(error, "Only the active template can be edited."))
+    );
+  }
+  assertOk(response, error, "Unable to load template rules.");
+  return mapTemplateEditSchema(data!);
+}
+
+export async function saveTemplateRevision(
+  templateId: string,
+  payload: TemplateRevisionPayload,
+): Promise<TemplateVersion> {
+  const { data, response, error } = await api.POST("/api/templates/{template_id}/revisions", {
+    params: { path: { template_id: templateId } },
+    body: {
+      fields: payload.fields.map((f) => ({
+        key: f.key,
+        rule: f.rule,
+        dismissed: f.dismissed,
+      })),
+      instructions: payload.instructions.map((inst) => ({
+        id: inst.id,
+        dismissed: inst.dismissed,
+      })),
+      date_format: payload.dateFormat,
+    },
+  });
+  assertAuthenticated(response);
+  if (response.status === 409) {
+    throw (
+      extractTemplateConflictError(error) ??
+      new TemplateVersionConflictError(0, extractErrorMessage(error, "Active template changed."))
+    );
+  }
+  assertOk(response, error, "Unable to save template rules.");
   return mapTemplateVersion(data!);
 }
 
