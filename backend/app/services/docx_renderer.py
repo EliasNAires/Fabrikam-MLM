@@ -688,6 +688,12 @@ def render_candidate_report(
                     )
                     if is_heading:
                         continue
+                    if kind in ("section_list", "section_nested") and ref.row is not None:
+                        # Repeating sections own their whole prototype row: clear every
+                        # cell so sibling example text (e.g. a sample degree) cannot leak.
+                        for cell in ref.row.cells:
+                            _set_cell_text(cell, "")
+                        continue
                     _apply_scalar_target(
                         ref,
                         fill_pattern=str(target.get("fill_pattern") or "whole_line"),

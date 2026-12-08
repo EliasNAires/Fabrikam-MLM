@@ -713,4 +713,62 @@ def test_clones_section_when_instruction_shares_exact_prototype_anchor() -> None
     assert edu_para.runs[0].bold is True
 
 
+def test_empty_education_clears_entire_prototype_row_when_target_is_first_cell() -> None:
+    doc = Document()
+    doc.add_paragraph("Education")
+    table = doc.add_table(rows=1, cols=2)
+    example_period = "2009 – 2011"
+    example_degree = "Placeholder School of Economics"
+    table.cell(0, 0).text = example_period
+    table.cell(0, 1).text = example_degree
+
+    schema: dict[str, Any] = {
+        "date_format": None,
+        "cover_metadata": [],
+        "fields": [
+            {
+                "key": "education",
+                "label": "Education",
+                "kind": "section_list",
+                "kind_label": "Section · list",
+                "section": "Education",
+                "targets": [
+                    {
+                        "anchor": "t0_r0_c0",
+                        "label_anchor": None,
+                        "fill_pattern": "table_cell",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "missing_policy": "leave_blank",
+            }
+        ],
+        "instructions": [],
+    }
+
+    rendered = render_candidate_report(
+        template_docx_bytes=_save_doc(doc),
+        template_schema=schema,
+        extracted_data={
+            "full_name": "Nora Lind",
+            "current_role": None,
+            "current_company": None,
+            "fields": {"education": []},
+        },
+        job_title="CEO",
+        hiring_company="Acme",
+        prepared_by_email="mgr@fabrikam.example",
+        generated_at=datetime(2026, 12, 7, 10, 0, tzinfo=UTC),
+    )
+
+    out_doc = Document(BytesIO(rendered.docx_bytes))
+    rendered_text = "\n".join(out_doc.element.body.itertext())
+    assert example_degree not in rendered_text
+    assert example_period not in rendered_text
+    assert rendered.blank_fields == ("Education",)
+    assert [cell.text for cell in out_doc.tables[0].rows[0].cells] == ["", ""]
+
+
 
