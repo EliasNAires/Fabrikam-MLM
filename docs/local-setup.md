@@ -20,7 +20,7 @@ docker compose up -d
 ./dev.sh
 ```
 
-`./dev.sh` starts local stateful services (`docker compose up -d`), regenerates frontend API types from FastAPI's OpenAPI schema, and runs both servers together (`Ctrl+C` stops both; assumes dependencies are installed and migrations have been applied on a fresh database):
+`./dev.sh` starts local stateful services (`docker compose up -d`), applies pending Alembic migrations (`uv run alembic upgrade head`), regenerates frontend API types from FastAPI's OpenAPI schema, and runs both servers together (`Ctrl+C` stops both; assumes dependencies are installed and initial accounts have been seeded on a fresh database):
 
 - **Frontend (Next.js):** `http://localhost:3000`
 - **Backend (FastAPI):** `http://localhost:8000`

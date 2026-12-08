@@ -120,7 +120,7 @@ To test generalization objectively without exposing candidate PII or overfitting
 
 1. **JSON-First Synthetic Ground Truth:** Synthetic CVs are generated programmatically from structured `ground_truth.json` files first, then rendered into varied, adversarial PDFs. That gives exact, deterministic ground truth without manual labeling or committing real CVs.
 2. **Multi-Tier Split:** Prompt and renderer tuning runs on a **Dev Set**; real Fabrikam templates act as a **Golden Reference**; generalization is measured on **Exam Sets** (`held_out` and `held_out_v2`).
-3. **Zero PII in Git:** All synthetic fixtures, reference clones, and calibration logs stay in a `.gitignore`d local workspace (`tmp-calibration/`).
+3. **Zero PII in Git:** All synthetic fixtures, reference clones, and calibration logs stay in a `.gitignore`d local workspace outside version control.
 
 ### Dataset Inventory
 

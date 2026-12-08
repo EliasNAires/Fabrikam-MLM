@@ -2,7 +2,7 @@
 
 Internal web application for **Fabrikam Executive Search** that converts batches of candidate CVs (PDF) into formatted Word (`.docx`) candidate reports using Fabrikam's own Word templates—while allowing Managers to upload, review, and version templates without developer involvement.
 
-> **Project Status:** Implemented, calibrated, and deployed on Microsoft Azure. Architecture and specs are locked (Batch 1 clarifications D1–D5 incorporated), with end-to-end workflows, reliability/SSE/concurrency hardening, Bicep IaC, and GitHub Actions OIDC CI/CD live. Synthetic calibration and unseen-template benchmarking are complete (**97.8% field recall / 96.7% precision**, 0% text-PDF hallucinations, 0% leaked template text — see [`docs/pipeline-calibration.md`](docs/pipeline-calibration.md)); final live Azure 10k TPM batch verification and full Microsoft Word visual sign-off remain.
+> **Project Status:** Implemented, calibrated, and live-verified on Microsoft Azure. Architecture and specs are locked (Batch 1 clarifications D1–D5 incorporated), with end-to-end Manager and Consultant workflows, reliability/SSE/concurrency hardening, Bicep IaC, and GitHub Actions OIDC CI/CD verified live. Synthetic calibration and unseen-template benchmarking achieved **97.8% field recall / 96.7% precision** with 0% text-PDF hallucinations and 0% leaked template text (see [`docs/pipeline-calibration.md`](docs/pipeline-calibration.md)).
 
 ## 1. Overview (What This System Does)
 
@@ -29,8 +29,9 @@ All authenticated users share read visibility across Positions so consultants ca
 | Upload candidate CVs (single or batch PDF) & update an existing candidate's CV | ✅ | ✅ |
 | Regenerate a report (single or bulk) & retry failed jobs | ✅ | ✅ |
 | Download individual `.docx` reports & Position batch `.zip` | ✅ | ✅ |
-| Upload, review, confirm, cancel, or reactivate Template versions | ❌ | ✅ |
-| Configure default missing-field rules during Template Review & Confirm | ❌ | ✅ |
+| Upload, review, confirm, cancel, edit rules, or reactivate Template versions | ❌ | ✅ |
+| Download `.docx` files of Active or Archived Template versions | ❌ | ✅ |
+| Configure default missing-field rules, instructions, and cover date format | ❌ | ✅ |
 | Delete Positions or Candidate data (cascading wipe of CVs & Reports) | ❌ | ✅ |
 
 ## 3. Architecture & Design

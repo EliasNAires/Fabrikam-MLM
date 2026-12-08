@@ -307,8 +307,6 @@ Configure these in **Settings → Secrets and variables → Actions** for `.gith
 
 Normal Backend container startups run `python -m app.services.seed` (insert-only), so updating Key Vault secrets alone never silently overwrites existing user hashes. When `COOKIE_SECURE=true`, backend configuration also rejects dev default passwords and any password reused across Consultant, Manager, and `DATABASE_URL`. Rotate credentials explicitly from an authenticated operator terminal:
 
-> **Upgrade ordering (first migration off `SEED_DEFAULT_PASSWORD`):** Run Steps 1–3 below **before** pushing/deploying the updated Backend container image so `SEED_CONSULTANT_PASSWORD` and `SEED_MANAGER_PASSWORD` are already injected from Key Vault before `COOKIE_SECURE=true` validates them at boot. Then deploy the new Backend image and run Steps 5–6.
-
 ```bash
 set -euo pipefail
 RG="rg-fabrikam-prod"
@@ -358,9 +356,6 @@ az containerapp revision restart -g "$RG" -n "$BACKEND_APP" --revision "$REV"
 az containerapp exec \
   -g "$RG" -n "$BACKEND_APP" \
   --command "python -m app.services.seed --reset-passwords"
-
-# 6. Optional cleanup when migrating off the legacy shared secret
-az keyvault secret set-attributes --vault-name "$KV_NAME" --name "seed-default-password" --enabled false
 ```
 
 Verify post-rotation that Consultant (`clara.whitfield@fabrikam.example`) authenticates only with `SEED_CONSULTANT_PASSWORD` (rejecting `SEED_MANAGER_PASSWORD` with `401`) and Manager (`daniel.okafor@fabrikam.example`) authenticates only with `SEED_MANAGER_PASSWORD` (rejecting `SEED_CONSULTANT_PASSWORD` with `401`).
