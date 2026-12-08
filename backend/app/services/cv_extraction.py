@@ -212,6 +212,13 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
             "CV's 'Location', 'Based in', or city/country line when no street address is given."
         ),
         (
+            "- When several requested fields are similar (e.g. Telephone and Private phone), put "
+            "each CV value into the ONE best-matching field: the CV's main phone/mobile goes to "
+            "the general phone field; a private/home/secondary field is filled only when the CV "
+            "itself labels a value that way. Never copy or move a value into a more specific "
+            "field. Use only the candidate's own details, never employer or client contacts."
+        ),
+        (
             "- ALWAYS populate every applicable field inside `fields` even when the same value "
             "also appears in top-level `full_name`, `current_role`, or `current_company` "
             "(e.g., if `fields` includes Name, Position, or Company, populate them too)."
