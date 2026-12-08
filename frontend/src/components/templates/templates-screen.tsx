@@ -348,7 +348,7 @@ function ManageTemplates() {
           <VersionsTable
             versions={versions}
             loadingEditId={loadingEditId}
-            disableEdit={mode.kind !== "idle"}
+            disableEdit={mode.kind === "parsing"}
             onEdit={openEditRules}
             onReactivate={setToReactivate}
             onReportError={reportError}

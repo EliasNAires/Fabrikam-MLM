@@ -398,6 +398,7 @@ class DraftFieldItem:
     matched_key: str | None
     match_kind: MatchKind
     rule: MissingRule
+    default_rule: MissingRule | None = None
 
     @property
     def placeholder(self) -> str | None:
@@ -652,7 +653,7 @@ def _resolve_instruction_scope(
 
 
 def normalize_stored_instruction(raw: dict[str, Any], idx: int) -> dict[str, Any]:
-    """Normalize a persisted instruction dict, filling defaults for pre-Task-12b schemas."""
+    """Normalize a persisted instruction dict, filling defaults for legacy schemas."""
     text = str(raw.get("text", "")).strip()
     inst_id = str(raw.get("id") or f"inst_{idx}").strip() or f"inst_{idx}"
     inst_type = _coerce_instruction_type(raw.get("type"), text)
@@ -765,6 +766,7 @@ def _parse_draft_fields(raw_fields: Any) -> list[DraftFieldItem]:
                 matched_key=None,
                 match_kind="new",
                 rule=default_rule,
+                default_rule=default_rule,
             )
         )
     return items
@@ -1029,7 +1031,12 @@ async def rebase_draft_against_active(
 ) -> ParsedTemplateDraft:
     """Re-match an already-parsed draft against a newly active template (no re-parse AI call)."""
     reset_fields = [
-        replace(f, matched_key=None, match_kind="new")
+        replace(
+            f,
+            matched_key=None,
+            match_kind="new",
+            rule=f.default_rule if f.default_rule is not None else f.rule,
+        )
         for f in parsed.fields
     ]
     active_options = _extract_active_options(active_schema)
@@ -1096,7 +1103,7 @@ def finalize_template_schema(
 
         submitted_by_draft_key[submitted.key] = submitted
 
-    # Locked fields (contact, manual) cannot be dismissed (Task 12a guardrail)
+    # Locked fields (contact, manual) cannot be dismissed
     for draft_field in draft.fields:
         if (
             draft_field.lock in ("contact", "manual")

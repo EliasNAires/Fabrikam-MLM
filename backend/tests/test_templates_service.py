@@ -889,3 +889,54 @@ async def test_mock_parser_detects_typed_scoped_instructions_and_null_date_forma
         ("formatting", "Education"),
         ("content_guidance", "Professional Career"),
     ]
+
+
+async def test_rebase_draft_resets_unmatched_fields_to_parsed_default_rule() -> None:
+    from app.services.templates import rebase_draft_against_active
+
+    parse_payload = {
+        "date_format": None,
+        "cover_metadata": [],
+        "fields": [
+            {
+                "label": "Location",
+                "kind": "single",
+                "kind_label": "Single value",
+                "section": None,
+                "targets": [
+                    {
+                        "anchor": "p0",
+                        "label_anchor": None,
+                        "fill_pattern": "label_value",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "default_rule": "leave_blank",
+            }
+        ],
+        "instructions": [],
+    }
+    v1_schema = {
+        "fields": [
+            {"key": "location", "label": "Location", "missing_policy": "remove_line"}
+        ]
+    }
+    draft = await parse_and_match_template(
+        docx_bytes=_sample_docx(),
+        file_name="v2.docx",
+        active_schema=v1_schema,
+        ai_client=RecordingAIClient(parse_result=parse_payload),
+    )
+    assert draft.fields[0].rule == "remove_line"
+
+    # Rebase against an active schema that no longer has Location -> restores default_rule
+    rebased = await rebase_draft_against_active(
+        parsed=draft,
+        active_schema={"fields": []},
+        ai_client=RecordingAIClient(parse_result=parse_payload),
+    )
+    assert rebased.fields[0].match_kind == "new"
+    assert rebased.fields[0].matched_key is None
+    assert rebased.fields[0].rule == "leave_blank"

@@ -316,13 +316,19 @@ describe("Review & confirm a template draft (New upload & Edit rules)", () => {
     expect(within(rowFor("Notice period")).getByRole("radio", { name: "Keep blank" })).toBeChecked();
   });
 
-  it("counts suggested matches that still need a look until the manager picks one", async () => {
+  it("counts suggested matches that still need a look until the manager opens and confirms or changes one", async () => {
     renderWithTooltips(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
     expect(screen.getByText("2 suggested matches still need a look")).toBeInTheDocument();
 
+    // Opening and re-selecting the already-matched option confirms it
     await userEvent.click(within(rowFor("Current role")).getByRole("combobox"));
-    await userEvent.click(screen.getByRole("option", { name: "New field" }));
+    await userEvent.click(screen.getByRole("option", { name: "Current position" }));
     expect(screen.getByText("1 suggested match still needs a look")).toBeInTheDocument();
+
+    // Changing the remaining suggested match clears the count completely
+    await userEvent.click(within(rowFor("Academic background")).getByRole("combobox"));
+    await userEvent.click(screen.getByRole("option", { name: "New field" }));
+    expect(screen.getByText("Every match has been checked")).toBeInTheDocument();
   });
 
   it("supports Dismiss and Undo on unlocked CV fields and instructions, and disables Dismiss on the last remaining CV field", async () => {

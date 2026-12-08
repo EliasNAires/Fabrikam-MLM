@@ -310,4 +310,23 @@ describe("TemplatesScreen behavioral flows", () => {
     expect(saveSpy).toHaveBeenCalledOnce();
     expect(await screen.findByText("Upload a new template")).toBeInTheDocument();
   });
+
+  it("keeps Edit rules enabled after a failed template upload", async () => {
+    vi.spyOn(data, "listTemplates").mockResolvedValue([v1]);
+    vi.spyOn(data, "uploadTemplate").mockRejectedValue(
+      new data.TemplateParseError("unreadable", "That Word file couldn't be read."),
+    );
+
+    render(
+      <TooltipProvider>
+        <TemplatesScreen />
+      </TooltipProvider>,
+    );
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await userEvent.upload(fileInput, new File(["bad"], "corrupt.docx"));
+
+    expect(await screen.findByText(/couldn't be read/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit rules" })).toBeEnabled();
+  });
 });

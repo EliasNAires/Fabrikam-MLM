@@ -788,6 +788,19 @@ export async function rebaseTemplateDraft(draftId: string): Promise<TemplateDraf
   return mapTemplateDraft(data!);
 }
 
+function assertNoTemplateConflict(
+  response: Response,
+  error: unknown,
+  fallbackMessage: string,
+): void {
+  if (response.status === 409) {
+    throw (
+      extractTemplateConflictError(error) ??
+      new TemplateVersionConflictError(0, extractErrorMessage(error, fallbackMessage))
+    );
+  }
+}
+
 export async function confirmTemplateDraft(draft: TemplateDraft): Promise<TemplateVersion> {
   const { data, response, error } = await api.POST("/api/templates/drafts/{draft_id}/confirm", {
     params: { path: { draft_id: draft.draftId } },
@@ -807,12 +820,7 @@ export async function confirmTemplateDraft(draft: TemplateDraft): Promise<Templa
       extractErrorMessage(error, "This template draft expired. Please upload the .docx again."),
     );
   }
-  if (response.status === 409) {
-    throw (
-      extractTemplateConflictError(error) ??
-      new TemplateVersionConflictError(0, extractErrorMessage(error, "Active template changed."))
-    );
-  }
+  assertNoTemplateConflict(response, error, "Active template changed.");
   assertOk(response, error, "Unable to confirm template.");
   return mapTemplateVersion(data!);
 }
@@ -822,12 +830,7 @@ export async function getTemplateEditSchema(templateId: string): Promise<Templat
     params: { path: { template_id: templateId } },
   });
   assertAuthenticated(response);
-  if (response.status === 409) {
-    throw (
-      extractTemplateConflictError(error) ??
-      new TemplateVersionConflictError(0, extractErrorMessage(error, "Only the active template can be edited."))
-    );
-  }
+  assertNoTemplateConflict(response, error, "Only the active template can be edited.");
   assertOk(response, error, "Unable to load template rules.");
   return mapTemplateEditSchema(data!);
 }
@@ -852,12 +855,7 @@ export async function saveTemplateRevision(
     },
   });
   assertAuthenticated(response);
-  if (response.status === 409) {
-    throw (
-      extractTemplateConflictError(error) ??
-      new TemplateVersionConflictError(0, extractErrorMessage(error, "Active template changed."))
-    );
-  }
+  assertNoTemplateConflict(response, error, "Active template changed.");
   assertOk(response, error, "Unable to save template rules.");
   return mapTemplateVersion(data!);
 }

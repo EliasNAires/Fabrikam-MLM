@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -297,6 +298,27 @@ def _raise_for_draft_error(exc: Exception) -> None:
     raise exc
 
 
+async def _raise_active_version_conflict(
+    db: AsyncSession,
+    *,
+    code: str = "active_version_changed",
+    message: str | None = None,
+) -> None:
+    current_active = await db.scalar(select(Template).where(Template.status == "active"))
+    active_ver = current_active.version_number if current_active is not None else 0
+    detail_message = message or (
+        f"v{active_ver} became active while you were reviewing. Nothing was saved."
+    )
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "code": code,
+            "active_version_number": active_ver,
+            "message": detail_message,
+        },
+    )
+
+
 @router.get("", response_model=list[TemplateVersionResponse])
 async def list_templates(
     _user: Annotated[User, Depends(get_current_user)],
@@ -457,17 +479,7 @@ async def confirm_template_draft(
     current_active = await db.scalar(select(Template).where(Template.status == "active"))
     current_active_id = current_active.id if current_active is not None else None
     if current_active_id != stored.base_active_id:
-        active_ver = current_active.version_number if current_active is not None else 0
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "active_version_changed",
-                "active_version_number": active_ver,
-                "message": (
-                    f"v{active_ver} became active while you were reviewing. Nothing was saved."
-                ),
-            },
-        )
+        await _raise_active_version_conflict(db)
 
     try:
         final_schema = finalize_template_schema(
@@ -499,9 +511,19 @@ async def confirm_template_draft(
     await upload_blob_fn(blob_path, stored.docx_bytes, DOCX_CONTENT_TYPE)
 
     try:
-        await db.execute(
-            update(Template).where(Template.status == "active").values(status="archived")
-        )
+        if stored.base_active_id is not None:
+            demote = await db.execute(
+                update(Template)
+                .where(Template.id == stored.base_active_id, Template.status == "active")
+                .values(status="archived")
+            )
+            if (demote.rowcount or 0) != 1:
+                await db.rollback()
+                try:
+                    await delete_blob_fn(blob_path)
+                except Exception:
+                    pass
+                await _raise_active_version_conflict(db)
         await db.flush()
 
         max_version = await db.scalar(select(func.max(Template.version_number)))
@@ -518,6 +540,16 @@ async def confirm_template_draft(
         )
         db.add(new_template)
         await db.commit()
+    except HTTPException:
+        raise
+    except IntegrityError as exc:
+        await db.rollback()
+        try:
+            await delete_blob_fn(blob_path)
+        except Exception:
+            pass
+        await _raise_active_version_conflict(db)
+        raise AssertionError("unreachable") from exc
     except Exception:
         await db.rollback()
         try:
@@ -575,15 +607,10 @@ async def get_template_edit_schema(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found.")
 
     if template.status != "active":
-        current_active = await db.scalar(select(Template).where(Template.status == "active"))
-        active_ver = current_active.version_number if current_active is not None else 0
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "not_active",
-                "active_version_number": active_ver,
-                "message": "Only the active template can be edited.",
-            },
+        await _raise_active_version_conflict(
+            db,
+            code="not_active",
+            message="Only the active template can be edited.",
         )
 
     max_version = await db.scalar(select(func.max(Template.version_number)))
@@ -674,18 +701,7 @@ async def create_template_revision(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found.")
 
     if source.status != "active":
-        current_active = await db.scalar(select(Template).where(Template.status == "active"))
-        active_ver = current_active.version_number if current_active is not None else 0
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "active_version_changed",
-                "active_version_number": active_ver,
-                "message": (
-                    f"v{active_ver} became active while you were reviewing. Nothing was saved."
-                ),
-            },
-        )
+        await _raise_active_version_conflict(db)
 
     try:
         revised_schema = build_template_revision_schema(
@@ -709,9 +725,14 @@ async def create_template_revision(
             detail=str(exc),
         ) from exc
 
-    await db.execute(
-        update(Template).where(Template.status == "active").values(status="archived")
+    demote = await db.execute(
+        update(Template)
+        .where(Template.id == source.id, Template.status == "active")
+        .values(status="archived")
     )
+    if (demote.rowcount or 0) != 1:
+        await db.rollback()
+        await _raise_active_version_conflict(db)
     await db.flush()
 
     max_version = await db.scalar(select(func.max(Template.version_number)))
@@ -728,7 +749,12 @@ async def create_template_revision(
         derived_from_id=source.id,
     )
     db.add(new_template)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        await _raise_active_version_conflict(db)
+        raise AssertionError("unreachable") from exc
     await db.refresh(new_template)
 
     return _to_version_response(
