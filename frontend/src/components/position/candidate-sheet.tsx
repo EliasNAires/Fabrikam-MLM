@@ -1,9 +1,11 @@
 "use client";
 
 import { Download, RefreshCw, TriangleAlert, Upload } from "lucide-react";
+import { useState } from "react";
 import { useFilePicker } from "@/components/file-picker";
 import { FileIcon } from "@/components/file-icon";
 import { StatusBadge } from "@/components/kit";
+import { validateCvFile } from "@/components/position/upload-staging";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,14 +34,26 @@ export function CandidateSheet({
   onUploadNewerCv,
   onRegenerate,
 }: CandidateSheetProps) {
+  const [pendingState, setPendingState] = useState<{ candidateId: string; file: File } | null>(null);
+  const pendingFile =
+    candidate !== null && pendingState?.candidateId === candidate.id ? pendingState.file : null;
+  const pendingError = pendingFile ? validateCvFile(pendingFile) : null;
+
   const picker = useFilePicker({
     accept: ".pdf",
-    onFiles: ([file]) => candidate && file && onUploadNewerCv(candidate, file),
+    onFiles: ([file]) => {
+      if (candidate && file) setPendingState({ candidateId: candidate.id, file });
+    },
   });
   const busy = candidate !== null && isReportBusy(candidate.status);
 
+  const handleClose = () => {
+    setPendingState(null);
+    onClose();
+  };
+
   return (
-    <Sheet open={candidate !== null} onOpenChange={(open) => !open && onClose()}>
+    <Sheet open={candidate !== null} onOpenChange={(open) => !open && handleClose()}>
       <SheetContent side="right" className="sm:max-w-[560px]">
         {candidate && (
           <>
@@ -131,15 +145,49 @@ export function CandidateSheet({
               </section>
             </div>
 
-            <footer className="flex gap-2 border-t px-7 py-4">
-              <Button variant="outline" disabled={busy} onClick={picker.open}>
-                <Upload strokeWidth={1.8} />
-                Upload newer CV
-              </Button>
-              <Button variant="outline" disabled={busy} onClick={() => onRegenerate(candidate)}>
-                <RefreshCw strokeWidth={1.8} />
-                {candidate.status === "failed" ? "Retry" : "Regenerate"}
-              </Button>
+            <footer className="flex flex-col gap-2.5 border-t px-7 py-4">
+              {pendingFile && (
+                <div className="flex items-center gap-2">
+                  {pendingError ? (
+                    <>
+                      <p className="min-w-0 flex-1 text-xs text-danger">{pendingError}</p>
+                      <Button variant="ghost" size="sm" onClick={() => setPendingState(null)}>
+                        Cancel
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <p className="min-w-0 flex-1 truncate text-xs text-foreground" title={pendingFile.name}>
+                        Replace the CV with <strong className="font-semibold">{pendingFile.name}</strong>?
+                      </p>
+                      <Button variant="ghost" size="sm" onClick={() => setPendingState(null)}>
+                        Cancel
+                      </Button>
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => {
+                          const file = pendingFile;
+                          setPendingState(null);
+                          onUploadNewerCv(candidate, file);
+                        }}
+                      >
+                        Replace and regenerate
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <Button variant="outline" disabled={busy} onClick={picker.open}>
+                  <Upload strokeWidth={1.8} />
+                  Upload newer CV
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => onRegenerate(candidate)}>
+                  <RefreshCw strokeWidth={1.8} />
+                  {candidate.status === "failed" ? "Retry" : "Regenerate"}
+                </Button>
+              </div>
               {picker.input}
             </footer>
           </>

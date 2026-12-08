@@ -4,7 +4,17 @@ import uuid
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select, update
@@ -602,14 +612,17 @@ async def download_position_reports_zip(
     _user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
     blob_ops: Annotated[BlobOps, Depends(get_blob_ops_dependency)],
+    candidate_ids: Annotated[list[uuid.UUID] | None, Query()] = None,
 ) -> Response:
     position = await _require_position(db, position_id)
     stmt = (
         select(Candidate)
         .where(Candidate.position_id == position_id)
         .options(selectinload(Candidate.report))
-        .order_by(Candidate.cv_uploaded_at.asc())
+        .order_by(Candidate.cv_uploaded_at.asc(), Candidate.id.asc())
     )
+    if candidate_ids is not None:
+        stmt = stmt.where(Candidate.id.in_(candidate_ids))
     candidates = list((await db.scalars(stmt)).all())
     ready_candidates = [
         c for c in candidates if c.report is not None and c.report.status == "ready"

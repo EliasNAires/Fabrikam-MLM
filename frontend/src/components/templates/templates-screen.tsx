@@ -9,6 +9,7 @@ import { AppShell } from "@/components/app-shell";
 import { Dropzone } from "@/components/dropzone";
 import { FileIcon } from "@/components/file-icon";
 import { EmptyState, PageHeader } from "@/components/kit";
+import { LeaveGuardDialog } from "@/components/leave-guard-dialog";
 import { useSession } from "@/components/session";
 import { ReviewConfirm } from "@/components/templates/review-confirm";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -76,17 +77,28 @@ export function TemplatesScreen() {
 }
 
 function ManageTemplates() {
-  const { reportError } = useSession();
+  const { expired, reportError } = useSession();
   const { data: versions, error: loadError, reload } = useResource(listTemplates, reportError);
   const [upload, setUpload] = useState<UploadState>({ kind: "idle" });
   const [toReactivate, setToReactivate] = useState<TemplateVersion | null>(null);
   const [reactivating, setReactivating] = useState(false);
   const [reactivateError, setReactivateError] = useState<string | null>(null);
 
-  // The draft only lives in this tab until it's confirmed.
-  useLeaveGuard(upload.kind === "draft", "Leave this page? The template draft isn't saved and will be lost.");
-
   const active = versions?.find((v) => v.status === "active");
+
+  // The draft only lives in this tab until it's confirmed.
+  const draftVersion = upload.kind === "draft" ? upload.draft.versionNumber : 0;
+  const activeVersionForDraft =
+    upload.kind === "draft" ? (upload.draft.activeVersionNumber ?? active?.versionNumber ?? null) : null;
+  const leaveGuard = useLeaveGuard({
+    when: upload.kind === "draft" && !expired,
+    copy: {
+      title: `Leave without confirming v${draftVersion}?`,
+      body: `This draft isn't saved. If you leave, ${activeVersionForDraft ? `v${activeVersionForDraft} stays the active template` : "no template is activated"} and you'll need to upload the file again.`,
+      stayLabel: "Keep reviewing",
+      leaveLabel: "Discard draft and leave",
+    },
+  });
 
   const parse = async (file: File) => {
     setUpload({ kind: "parsing", fileName: file.name });
@@ -100,6 +112,7 @@ function ManageTemplates() {
   if (upload.kind === "draft") {
     return (
       <AppShell breadcrumbs={[{ label: "Report templates" }, { label: `v${upload.draft.versionNumber} draft` }]}>
+        <LeaveGuardDialog {...leaveGuard} />
         <ReviewConfirm
           draft={upload.draft}
           onCancel={async () => {

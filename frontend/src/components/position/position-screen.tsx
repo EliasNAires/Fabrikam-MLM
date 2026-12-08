@@ -8,23 +8,33 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
 import { Dropzone } from "@/components/dropzone";
 import { EmptyState } from "@/components/kit";
+import { LeaveGuardDialog } from "@/components/leave-guard-dialog";
 import { BatchPanel } from "@/components/position/batch-panel";
 import { CandidateSheet } from "@/components/position/candidate-sheet";
 import { CandidatesTable } from "@/components/position/candidates-table";
 import { DeleteCandidateDialog, DeletePositionDialog } from "@/components/position/delete-dialogs";
 import { PositionHeader } from "@/components/position/position-header";
+import { RegenerateAllDialog } from "@/components/position/regenerate-all-dialog";
 import { RegeneratePanel } from "@/components/position/regenerate-panel";
+import {
+  appendStagedFiles,
+  MAX_BATCH_FILES,
+  UploadStaging,
+  type StagedFile,
+} from "@/components/position/upload-staging";
 import { useSession } from "@/components/session";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   batchReducer,
+  batchSummary,
   emptyBatch,
   hasUnsavedWork,
   isBatchItemInProgress,
   type BatchItem,
 } from "@/lib/batch";
+import { plural } from "@/lib/format";
 import {
   deleteCandidate,
   deletePosition,
@@ -40,10 +50,61 @@ import {
 import { differsFromActiveTemplate, isReportBusy } from "@/lib/status";
 import type { CandidateRow, PositionDetail, ReportStatus } from "@/lib/types";
 import { useDocumentTitle } from "@/lib/use-document-title";
-import { useLeaveGuard } from "@/lib/use-leave-guard";
+import { useLeaveGuard, type LeaveGuardCopy } from "@/lib/use-leave-guard";
 import { useResource } from "@/lib/use-resource";
 
 const isBusy = (c: CandidateRow) => isReportBusy(c.status);
+
+function buildBatchLeaveCopy(
+  uploadingCount: number,
+  summary: ReturnType<typeof batchSummary>,
+): LeaveGuardCopy {
+  if (uploadingCount > 0) {
+    return {
+      title: "Leave before the upload finishes?",
+      body: `${plural(uploadingCount, "file hasn't", "files haven't")} finished uploading. If you leave now, ${uploadingCount === 1 ? "it won't" : "they won't"} be processed.`,
+      stayLabel: "Stay",
+      leaveLabel: "Leave anyway",
+    };
+  }
+
+  const undecided = summary.flagged + summary.failed;
+  if (summary.inProgress > 0) {
+    const readyPart =
+      summary.ready > 0
+        ? `The ${plural(summary.ready, "report")} already ready ${summary.ready === 1 ? "is" : "are"} saved, and files that finish after you leave are saved too.`
+        : "Files that finish after you leave are saved.";
+    const undecidedPart =
+      undecided > 0
+        ? ` ${plural(undecided, "file")} already ${undecided === 1 ? "needs" : "need"} your decision.`
+        : "";
+    return {
+      title: `Leave while ${plural(summary.inProgress, "file is", "files are")} processing?`,
+      body: `${readyPart} Any that are flagged or fail will be discarded, because they need your decision here.${undecidedPart}`,
+      stayLabel: "Stay",
+      leaveLabel: "Leave anyway",
+    };
+  }
+
+  const readyPrefix =
+    summary.ready > 0
+      ? `The ${plural(summary.ready, "report")} that ${summary.ready === 1 ? "is" : "are"} ready ${summary.ready === 1 ? "is" : "are"} saved. `
+      : "";
+  const breakdown = [
+    summary.notCv > 0 && `${summary.notCv} not a CV`,
+    summary.nonEnglish > 0 && `${summary.nonEnglish} not in English`,
+    summary.failed > 0 && `${summary.failed} failed`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  return {
+    title: `Leave without deciding on ${plural(undecided, "file")}?`,
+    body: `${readyPrefix}${plural(undecided, "file")} still ${undecided === 1 ? "needs" : "need"} your decision (${breakdown}) and will be discarded if you leave.`,
+    stayLabel: "Stay and review",
+    leaveLabel: "Leave anyway",
+  };
+}
 
 function withCandidateStatus(
   candidates: CandidateRow[],
@@ -55,7 +116,7 @@ function withCandidateStatus(
 
 export function PositionScreen({ positionId }: { positionId: string }) {
   const router = useRouter();
-  const { user, reportError, setPositionCount } = useSession();
+  const { user, expired, reportError, setPositionCount } = useSession();
   const [regenIds, setRegenIds] = useState<string[]>([]);
   const fetchPosition = useCallback(() => getPosition(positionId), [positionId]);
   const handlePositionLoaded = useCallback((next: PositionDetail) => {
@@ -78,8 +139,15 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     batchItemsRef.current = batch.items;
   }, [batch.items]);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [staged, setStaged] = useState<StagedFile[]>([]);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [pageDropActive, setPageDropActive] = useState(false);
+  const dragDepthRef = useRef(0);
   const [deletingPosition, setDeletingPosition] = useState(false);
+  const [confirmingRegenAll, setConfirmingRegenAll] = useState(false);
   const [candidateToDelete, setCandidateToDelete] = useState<CandidateRow | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkError, setBulkError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [sheetError, setSheetError] = useState<string | null>(null);
 
@@ -134,15 +202,46 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     );
   }, [hasLoaded, positionId, reload, reportError, setPosition]);
 
-  useLeaveGuard(
-    hasUnsavedWork(batch),
-    "Leave this page? Files still processing or waiting for your decision aren't saved and will be lost.",
-  );
+  const batchActive = hasUnsavedWork(batch);
+  const summary = batchSummary(batch);
+  const wasBatchActiveRef = useRef(false);
+  useEffect(() => {
+    if (wasBatchActiveRef.current && !batchActive) {
+      if (batch.discardedCount === 0 && summary.ready > 0) {
+        toast.success(`${plural(summary.ready, "report")} ready`);
+      } else if (batch.discardedCount > 0 && summary.ready > 0) {
+        toast.success(`Batch closed · ${plural(summary.ready, "report")} ready`);
+      }
+    }
+    wasBatchActiveRef.current = batchActive;
+  }, [batchActive, batch.discardedCount, summary.ready]);
+
+  const leaveGuard = useLeaveGuard({
+    when: batchActive && !expired,
+    copy: buildBatchLeaveCopy(uploadingCount, summary),
+  });
 
   // The regeneration panel lists this tab's regenerations plus any running on the Position,
   // and closes once every report in it has finished.
   const inPanel = position?.candidates.filter((c) => regenIds.includes(c.id) || isBusy(c)) ?? [];
   const regenerating = inPanel.some(isBusy) ? inPanel : [];
+  const lastRegenRef = useRef<{ count: number; version: number } | null>(null);
+  useEffect(() => {
+    if (regenerating.length > 0 && position) {
+      lastRegenRef.current = {
+        count: regenerating.length,
+        version: position.activeTemplateVersion,
+      };
+      return;
+    }
+    if (lastRegenRef.current && regenerating.length === 0) {
+      const { count, version } = lastRegenRef.current;
+      lastRegenRef.current = null;
+      if (version > 0) {
+        toast.success(`${plural(count, "report")} regenerated with v${version}`);
+      }
+    }
+  }, [regenerating.length, position]);
 
   if (loadError) {
     if (isNotFound) {
@@ -184,6 +283,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
 
   const send = async (items: { clientId: string; file: File; skipCheck: boolean }[]) => {
     items.forEach(({ clientId }) => inFlightUploadIdsRef.current.add(clientId));
+    setUploadingCount((c) => c + items.length);
     try {
       const result = await uploadCvs(position.id, items);
       result.rejected.forEach(({ clientId, message }) =>
@@ -194,19 +294,29 @@ export function PositionScreen({ positionId }: { positionId: string }) {
       items.forEach(({ clientId }) => dispatch({ type: "job_event", id: clientId, job: { kind: "failed", message } }));
     } finally {
       items.forEach(({ clientId }) => inFlightUploadIdsRef.current.delete(clientId));
+      setUploadingCount((c) => Math.max(0, c - items.length));
     }
   };
 
-  const upload = (chosen: File[]) => {
-    const files = chosen.filter((f) => f.name.toLowerCase().endsWith(".pdf"));
-    const skipped = chosen.filter((f) => !files.includes(f)).map((f) => f.name);
-    if (files.length > 25) {
-      setActionError("You can upload at most 25 PDF files per batch.");
-      return;
-    }
-    setActionError(skipped.length > 0 ? `Only PDF CVs can be uploaded. Skipped: ${skipped.join(", ")}` : null);
-    if (files.length === 0) return;
-    const added = files.map((file) => ({ id: crypto.randomUUID(), file }));
+  const undecidedCount = summary.flagged + summary.failed;
+  const uploadDisabledReason = !batchActive
+    ? null
+    : summary.inProgress > 0
+      ? "Wait for this upload to finish."
+      : `Decide on the ${plural(undecidedCount, "file")} above first.`;
+
+  const stageFiles = (chosen: File[]) => {
+    if (batchActive || chosen.length === 0) return;
+    setActionError(null);
+    setStaged((current) => appendStagedFiles(current, chosen));
+  };
+
+  const generateStaged = () => {
+    const valid = staged.filter((item) => item.error === null);
+    if (valid.length === 0 || valid.length > MAX_BATCH_FILES) return;
+    const added = valid.map(({ file }) => ({ id: crypto.randomUUID(), file }));
+    setStaged([]);
+    setActionError(null);
     dispatch({ type: "files_added", files: added });
     void send(added.map(({ id, file }) => ({ clientId: id, file, skipCheck: false })));
   };
@@ -217,18 +327,22 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   };
 
   const regenerate = async (
-    candidates: CandidateRow[],
+    candidatesToRegen: CandidateRow[],
     onError: (message: string | null) => void = setActionError,
-    options?: { bulk?: boolean },
-  ) => {
+    options?: { bulk?: boolean; all?: boolean },
+  ): Promise<boolean> => {
     onError(null);
-    const ids = candidates.map((c) => c.id);
+    const ids = candidatesToRegen.map((c) => c.id);
     setRegenIds((current) => (regenerating.length > 0 ? [...new Set([...current, ...ids])] : ids));
     try {
-      await regenerateReports(position.id, ids, options);
+      await regenerateReports(position.id, options?.all ? undefined : ids, {
+        bulk: options?.bulk || options?.all,
+      });
+      return true;
     } catch (error) {
       setRegenIds((current) => current.filter((id) => !ids.includes(id)));
       onError(reportError(error));
+      return false;
     }
   };
 
@@ -244,39 +358,120 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     }
   };
 
-  const downloadZip = async () => {
-    setActionError(null);
+  const downloadZip = async (
+    candidateIds?: string[],
+    onError: (message: string | null) => void = setActionError,
+  ) => {
+    onError(null);
     try {
-      await downloadPositionReportsZip(
-        position.id,
-        `${position.jobTitle}_${position.hiringCompany}_reports.zip`,
-      );
+      const zipName = `${position.jobTitle}_${position.hiringCompany}_reports.zip`;
+      if (candidateIds && candidateIds.length > 0) {
+        await downloadPositionReportsZip(position.id, zipName, candidateIds);
+      } else {
+        await downloadPositionReportsZip(position.id, zipName);
+      }
     } catch (error) {
-      setActionError(reportError(error));
+      onError(reportError(error));
     }
   };
 
   const newIds = batch.newCandidateIds;
   const candidates = [...position.candidates].sort(
-    (a, b) => Number(newIds.includes(b.id)) - Number(newIds.includes(a.id)),
+    (a, b) => newIds.lastIndexOf(b.id) - newIds.lastIndexOf(a.id),
   );
+  const visibleSelectedIds = selectedIds.filter((id) =>
+    position.candidates.some((c) => c.id === id),
+  );
+  const selectedCandidates = candidates.filter((c) => visibleSelectedIds.includes(c.id));
+
+  const toggleRow = (candidateId: string) => {
+    setBulkError(null);
+    setSelectedIds((curr) =>
+      curr.includes(candidateId) ? curr.filter((id) => id !== candidateId) : [...curr, candidateId],
+    );
+  };
+
+  const toggleAll = () => {
+    setBulkError(null);
+    if (visibleSelectedIds.length === candidates.length) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(candidates.map((c) => c.id));
+    }
+  };
+
+  const clearSelection = () => {
+    setBulkError(null);
+    setSelectedIds([]);
+  };
+
+  const regenerateSelected = async () => {
+    if (selectedCandidates.length === 0) return;
+    const ok = await regenerate(selectedCandidates, setBulkError, { bulk: true });
+    if (ok) clearSelection();
+  };
+
+  const downloadSelected = async () => {
+    if (selectedCandidates.length === 0) return;
+    if (selectedCandidates.length === 1) {
+      await downloadReport(selectedCandidates[0]!, setBulkError);
+      return;
+    }
+    await downloadZip(
+      selectedCandidates.map((c) => c.id),
+      setBulkError,
+    );
+  };
   const mismatched = position.candidates.filter(
     (c) => c.status === "ready" && differsFromActiveTemplate(c.templateVersion, position.activeTemplateVersion),
   );
   const openCandidate = position.candidates.find((c) => c.id === openId) ?? null;
-  const isEmpty = position.candidates.length === 0 && batch.items.length === 0;
+  const isEmpty = position.candidates.length === 0 && batch.items.length === 0 && staged.length === 0;
+  const allowPageDrop = !isEmpty && !batchActive;
 
   return (
     <AppShell breadcrumbs={[{ label: "Positions", href: "/" }, { label: position.jobTitle }]}>
+      <div
+        className="relative"
+        onDragEnter={(e) => {
+          if (!allowPageDrop) return;
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setPageDropActive(true);
+        }}
+        onDragOver={(e) => {
+          if (!allowPageDrop) return;
+          e.preventDefault();
+        }}
+        onDragLeave={() => {
+          if (!allowPageDrop) return;
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setPageDropActive(false);
+        }}
+        onDrop={(e) => {
+          if (!allowPageDrop) return;
+          e.preventDefault();
+          dragDepthRef.current = 0;
+          setPageDropActive(false);
+          stageFiles(Array.from(e.dataTransfer.files));
+        }}
+      >
+        {pageDropActive && allowPageDrop && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-primary bg-primary-soft/80">
+            <p className="text-sm font-medium text-primary">Drop PDFs to add them to this position</p>
+          </div>
+        )}
       <PositionHeader
         position={position}
         role={user.role}
         canRegenerateAll={mismatched.length > 0}
         regenerating={regenerating.length > 0}
         showUpload={!isEmpty}
-        onUpload={upload}
+        uploadDisabledReason={uploadDisabledReason}
+        onUpload={stageFiles}
         onDownloadZip={() => void downloadZip()}
-        onRegenerateAll={() => regenerate(mismatched, setActionError, { bulk: true })}
+        onRegenerateAll={() => void regenerate(position.candidates, setActionError, { all: true })}
+        onRegenerateAllPrompt={() => setConfirmingRegenAll(true)}
         onDelete={() => setDeletingPosition(true)}
       />
 
@@ -295,16 +490,28 @@ export function PositionScreen({ positionId }: { positionId: string }) {
             buttonLabel="Choose PDF files"
             accept=".pdf"
             multiple
-            onFiles={upload}
+            onFiles={stageFiles}
           />
         ) : (
           <>
-            <BatchPanel
-              batch={batch}
-              onOpenCandidate={setOpenId}
-              onResend={resend}
-              onDiscard={(item) => dispatch({ type: "discard", id: item.id })}
-            />
+            {staged.length > 0 ? (
+              <UploadStaging
+                items={staged}
+                activeTemplateVersion={position.activeTemplateVersion}
+                onAddMore={stageFiles}
+                onRemove={(id) => setStaged((curr) => curr.filter((item) => item.id !== id))}
+                onCancel={() => setStaged([])}
+                onGenerate={generateStaged}
+              />
+            ) : (
+              <BatchPanel
+                batch={batch}
+                onOpenCandidate={setOpenId}
+                onResend={resend}
+                onDiscard={(item) => dispatch({ type: "discard", id: item.id })}
+                onDiscardAll={() => dispatch({ type: "discard_all" })}
+              />
+            )}
             <RegeneratePanel candidates={regenerating} templateVersion={position.activeTemplateVersion} />
             {candidates.length > 0 && (
               <CandidatesTable
@@ -312,14 +519,23 @@ export function PositionScreen({ positionId }: { positionId: string }) {
                 activeTemplateVersion={position.activeTemplateVersion}
                 newCandidateIds={newIds}
                 role={user.role}
+                selectedIds={visibleSelectedIds}
+                regenerating={regenerating.length > 0}
+                bulkError={bulkError}
+                onToggleRow={toggleRow}
+                onToggleAll={toggleAll}
+                onClearSelection={clearSelection}
+                onRegenerateSelected={() => void regenerateSelected()}
+                onDownloadSelected={() => void downloadSelected()}
                 onOpen={(c) => setOpenId(c.id)}
                 onDownload={(c) => void downloadReport(c, setActionError)}
-                onRegenerate={(c) => regenerate([c])}
+                onRegenerate={(c) => void regenerate([c])}
                 onDelete={setCandidateToDelete}
               />
             )}
           </>
         )}
+      </div>
       </div>
 
       <CandidateSheet
@@ -345,6 +561,19 @@ export function PositionScreen({ positionId }: { positionId: string }) {
             setRegenIds((current) => current.filter((id) => id !== c.id));
             setSheetError(reportError(error));
           }
+        }}
+      />
+
+      <LeaveGuardDialog {...leaveGuard} />
+
+      <RegenerateAllDialog
+        open={confirmingRegenAll}
+        candidates={position.candidates}
+        activeTemplateVersion={position.activeTemplateVersion}
+        onOpenChange={setConfirmingRegenAll}
+        onConfirm={() => {
+          setConfirmingRegenAll(false);
+          void regenerate(position.candidates, setActionError, { all: true });
         }}
       />
 

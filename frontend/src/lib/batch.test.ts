@@ -112,4 +112,29 @@ describe("batch upload session", () => {
     const state = run([threeFiles, { type: "files_added", files: [{ id: "d", file: pdf("Oduya_Samuel.pdf") }] }]);
     expect(state.items.map((i) => i.id)).toEqual(["a", "b", "c", "d"]);
   });
+
+  it("hides ready files from rowsToShow immediately while other files are still processing", () => {
+    const state = run([
+      threeFiles,
+      { type: "job_event", id: "a", job: { kind: "ready", candidateId: "cand-1" } },
+      { type: "job_event", id: "c", job: { kind: "flagged", reason: "not_cv" } },
+    ]);
+    expect(rowsToShow(state).map((i) => i.id)).toEqual(["c", "b"]);
+  });
+
+  it("supports discard_all and tracks discardedCount until the next batch starts", () => {
+    const mixed = run([
+      threeFiles,
+      { type: "job_event", id: "a", job: { kind: "ready", candidateId: "cand-1" } },
+      { type: "job_event", id: "b", job: { kind: "flagged", reason: "not_cv" } },
+      { type: "job_event", id: "c", job: { kind: "failed" } },
+    ]);
+    const cleared = batchReducer(mixed, { type: "discard_all" });
+    expect(hasUnsavedWork(cleared)).toBe(false);
+    expect(cleared.discardedCount).toBe(2);
+    expect(rowsToShow(cleared)).toEqual([]);
+
+    const next = batchReducer(cleared, { type: "files_added", files: [{ id: "d", file: pdf("next.pdf") }] });
+    expect(next.discardedCount).toBe(0);
+  });
 });

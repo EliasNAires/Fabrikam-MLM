@@ -101,10 +101,31 @@ describe("role-gated candidate actions", () => {
 });
 
 describe("role-gated position menu", () => {
-  it("renders the Delete position menu for managers only", () => {
-    const { rerender } = render(<PositionMenu role="consultant" onDelete={vi.fn()} />);
-    expect(screen.queryByRole("button", { name: /more position actions/i })).not.toBeInTheDocument();
-    rerender(<PositionMenu role="manager" onDelete={vi.fn()} />);
-    expect(screen.getByRole("button", { name: /more position actions/i })).toBeInTheDocument();
+  it("shows Regenerate all reports for both roles and Delete position for managers only", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <PositionMenu
+        role="consultant"
+        canRegenerateAny
+        onRegenerateAllPrompt={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /more position actions/i }));
+    expect(await screen.findByRole("menuitem", { name: /regenerate all reports/i })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /delete position/i })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    rerender(
+      <PositionMenu
+        role="manager"
+        canRegenerateAny
+        onRegenerateAllPrompt={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /more position actions/i }));
+    expect(await screen.findByRole("menuitem", { name: /regenerate all reports/i })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /delete position/i })).toBeInTheDocument();
   });
 });

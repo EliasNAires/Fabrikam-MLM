@@ -12,6 +12,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { listPositions } from "@/lib/data";
 import { initials } from "@/lib/format";
 import { loginUrlWithNext } from "@/lib/navigation";
+import { guardNavigation } from "@/lib/use-leave-guard";
 import type { User } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -51,7 +52,11 @@ export function AppShell({
 
   return (
     <div className="flex min-h-dvh">
-      <AppSidebar user={user} positionCount={positionCount} onSignOut={signOut} />
+      <AppSidebar
+        user={user}
+        positionCount={positionCount}
+        onSignOut={() => guardNavigation(() => void signOut())}
+      />
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center border-b bg-card px-6 xl:px-8">
           <nav aria-label="Breadcrumb" className="min-w-0">

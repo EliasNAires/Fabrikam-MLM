@@ -5,7 +5,6 @@ import { FileIcon } from "@/components/file-icon";
 import { StatusBadge } from "@/components/kit";
 import { ProcessingSteps } from "@/components/processing-steps";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { batchSummary, rowsToShow, type BatchItem, type BatchState } from "@/lib/batch";
 import { formatFileSize, plural } from "@/lib/format";
@@ -16,17 +15,30 @@ interface BatchPanelProps {
   onOpenCandidate: (candidateId: string) => void;
   onResend: (item: BatchItem, skipCheck: boolean) => void;
   onDiscard: (item: BatchItem) => void;
+  onDiscardAll?: () => void;
 }
 
 /**
  * Screens 04 (processing) and 05 (batch summary). It has no Close button: it collapses on
  * its own once every flagged or failed file has been decided.
  */
-export function BatchPanel({ batch, onOpenCandidate, onResend, onDiscard }: BatchPanelProps) {
+export function BatchPanel({ batch, onOpenCandidate, onResend, onDiscard, onDiscardAll }: BatchPanelProps) {
   const rows = rowsToShow(batch);
   if (rows.length === 0) return null;
   const summary = batchSummary(batch);
   const toDecide = summary.flagged + summary.failed;
+  const finishedTally = [
+    summary.ready > 0 && `${summary.ready} ready`,
+    summary.notCv > 0 && `${summary.notCv} not a CV`,
+    summary.nonEnglish > 0 && `${summary.nonEnglish} not in English`,
+    summary.failed > 0 && `${summary.failed} failed`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const finishedTitle =
+    summary.ready === 0
+      ? `None of the ${plural(summary.total, "file")} could be processed`
+      : `Batch finished · ${finishedTally}`;
 
   return (
     <section aria-label="Uploaded CVs" className="overflow-hidden rounded-lg border bg-card">
@@ -41,11 +53,10 @@ export function BatchPanel({ batch, onOpenCandidate, onResend, onDiscard }: Batc
         <div className="min-w-0 flex-1" aria-live="polite">
           {summary.finished ? (
             <>
-              <p className="text-sm font-semibold">
-                Batch finished · {summary.ready} of {plural(summary.total, "report")} ready
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {plural(toDecide, "file needs", "files need")} your decision before you close this tab
+              <p className="text-sm font-semibold tabular-nums">{finishedTitle}</p>
+              <p className="text-[13px] text-muted-foreground">
+                {plural(toDecide, "file needs", "files need")} your decision.{" "}
+                {toDecide === 1 ? "It isn't" : "They aren't"} saved until you do.
               </p>
             </>
           ) : (
@@ -65,11 +76,11 @@ export function BatchPanel({ batch, onOpenCandidate, onResend, onDiscard }: Batc
           )}
         </div>
         {summary.finished ? (
-          <div className="flex gap-1.5">
-            <Badge tone="success">{summary.ready} ready</Badge>
-            {summary.flagged > 0 && <Badge tone="warning">{summary.flagged} flagged</Badge>}
-            {summary.failed > 0 && <Badge tone="danger">{summary.failed} failed</Badge>}
-          </div>
+          toDecide >= 2 && onDiscardAll ? (
+            <Button variant="ghost" size="sm" onClick={onDiscardAll}>
+              Discard all
+            </Button>
+          ) : null
         ) : (
           // Moves only on real events: share of files that reached a final state.
           <div

@@ -3,7 +3,13 @@
 import { Download, MoreHorizontal, RefreshCw, Trash2, Upload } from "lucide-react";
 import { useFilePicker } from "@/components/file-picker";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { plural } from "@/lib/format";
 import type { PositionDetail, Role } from "@/lib/types";
@@ -16,9 +22,12 @@ interface PositionHeaderProps {
   regenerating: boolean;
   /** Hidden while the empty-state dropzone is already on screen. */
   showUpload: boolean;
+  /** Non-null when an active/undecided batch blocks starting another upload. */
+  uploadDisabledReason?: string | null;
   onUpload: (files: File[]) => void;
   onDownloadZip: () => void;
   onRegenerateAll: () => void;
+  onRegenerateAllPrompt: () => void;
   onDelete: () => void;
 }
 
@@ -36,9 +45,11 @@ export function PositionHeader({
   canRegenerateAll,
   regenerating,
   showUpload,
+  uploadDisabledReason,
   onUpload,
   onDownloadZip,
   onRegenerateAll,
+  onRegenerateAllPrompt,
   onDelete,
 }: PositionHeaderProps) {
   const picker = useFilePicker({ accept: ".pdf", multiple: true, onFiles: onUpload });
@@ -95,22 +106,49 @@ export function PositionHeader({
           </Tooltip>
         )}
         {/* The empty state's dropzone is the one main action until a CV or batch is shown. */}
-        {showUpload && (
-          <Button onClick={picker.open}>
-            <Upload strokeWidth={1.8} />
-            Upload CVs
-          </Button>
-        )}
+        {showUpload &&
+          (uploadDisabledReason ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span tabIndex={0} className="inline-flex">
+                  <Button disabled>
+                    <Upload strokeWidth={1.8} />
+                    Upload CVs
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>{uploadDisabledReason}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <Button onClick={picker.open}>
+              <Upload strokeWidth={1.8} />
+              Upload CVs
+            </Button>
+          ))}
         {picker.input}
-        <PositionMenu role={role} onDelete={onDelete} />
+        <PositionMenu
+          role={role}
+          canRegenerateAny={position.candidates.length > 0 && !regenerating}
+          onRegenerateAllPrompt={onRegenerateAllPrompt}
+          onDelete={onDelete}
+        />
       </div>
     </header>
   );
 }
 
-/** Delete position is Manager-only; consultants get no menu at all. */
-export function PositionMenu({ role, onDelete }: { role: Role; onDelete: () => void }) {
-  if (role !== "manager") return null;
+/** Position ⋯ menu: Regenerate all reports… for both roles; Delete position… for Managers only. */
+export function PositionMenu({
+  role,
+  canRegenerateAny,
+  onRegenerateAllPrompt,
+  onDelete,
+}: {
+  role: Role;
+  canRegenerateAny: boolean;
+  onRegenerateAllPrompt: () => void;
+  onDelete: () => void;
+}) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -118,11 +156,20 @@ export function PositionMenu({ role, onDelete }: { role: Role; onDelete: () => v
           <MoreHorizontal strokeWidth={1.8} />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-52">
-        <DropdownMenuItem variant="destructive" onSelect={onDelete}>
-          <Trash2 strokeWidth={1.8} />
-          Delete position…
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuItem disabled={!canRegenerateAny} onSelect={onRegenerateAllPrompt}>
+          <RefreshCw className="text-subtle-foreground" strokeWidth={1.8} />
+          Regenerate all reports…
         </DropdownMenuItem>
+        {role === "manager" && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+              <Trash2 strokeWidth={1.8} />
+              Delete position…
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

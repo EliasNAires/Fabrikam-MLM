@@ -1167,6 +1167,109 @@ async def test_batch_zip_downloads_blobs_concurrently_with_semaphore_bound(
             assert zf.read(f"Candidate_{idx:02d}.docx") == f"PK-doc-{idx}".encode()
 
 
+async def test_subset_zip_export_filters_candidates_scopes_position_and_requires_auth(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    pos = pipeline_env["position"]
+    tpl = pipeline_env["template"]
+    clara = pipeline_env["users"][CONSULTANT_EMAIL]
+    blobs: dict[str, bytes] = pipeline_env["blobs"]
+
+    other_pos = Position(
+        job_title="Other Role",
+        hiring_company="Other Co",
+        created_by=clara.id,
+    )
+    db_session.add(other_pos)
+    await db_session.flush()
+
+    c1 = Candidate(
+        position_id=pos.id,
+        full_name="Ana Pereira",
+        cv_file_path=f"positions/{pos.id}/cvs/c1.pdf",
+    )
+    c2 = Candidate(
+        position_id=pos.id,
+        full_name="Ana Pereira",
+        cv_file_path=f"positions/{pos.id}/cvs/c2.pdf",
+    )
+    c3 = Candidate(
+        position_id=pos.id,
+        full_name="Bruno Silva",
+        cv_file_path=f"positions/{pos.id}/cvs/c3.pdf",
+    )
+    c_busy = Candidate(
+        position_id=pos.id,
+        full_name="Carlos Busy",
+        cv_file_path=f"positions/{pos.id}/cvs/cbusy.pdf",
+    )
+    c_other = Candidate(
+        position_id=other_pos.id,
+        full_name="Dana Foreign",
+        cv_file_path=f"positions/{other_pos.id}/cvs/cother.pdf",
+    )
+    db_session.add_all([c1, c2, c3, c_busy, c_other])
+    await db_session.flush()
+
+    for cand, payload, rep_status in [
+        (c1, b"PK-ana-1", "ready"),
+        (c2, b"PK-ana-2", "ready"),
+        (c3, b"PK-bruno", "ready"),
+        (c_busy, b"PK-busy", "extracting"),
+        (c_other, b"PK-other", "ready"),
+    ]:
+        path = f"positions/{cand.position_id}/reports/{cand.id}/report.docx"
+        blobs[path] = payload
+        db_session.add(
+            Report(
+                candidate_id=cand.id,
+                template_id=tpl.id,
+                generated_by=clara.id,
+                status=rep_status,
+                extracted_data={},
+                blank_fields=[],
+                docx_file_path=path,
+            )
+        )
+    await db_session.commit()
+
+    # Unauthenticated subset ZIP request is rejected
+    unauth = await api_client.get(
+        f"/api/positions/{pos.id}/reports.zip",
+        params=[("candidate_ids", str(c1.id))],
+    )
+    assert unauth.status_code == 401
+
+    await _login(api_client, CONSULTANT_EMAIL)
+
+    # Subset of 2 same-named candidates plus a foreign ID and a busy ID:
+    # only the 2 ready candidates in this position are included, with deduplicated filenames.
+    subset_resp = await api_client.get(
+        f"/api/positions/{pos.id}/reports.zip",
+        params=[
+            ("candidate_ids", str(c1.id)),
+            ("candidate_ids", str(c2.id)),
+            ("candidate_ids", str(c_busy.id)),
+            ("candidate_ids", str(c_other.id)),
+        ],
+    )
+    assert subset_resp.status_code == 200
+    with zipfile.ZipFile(BytesIO(subset_resp.content)) as zf:
+        assert zf.namelist() == ["Ana_Pereira.docx", "Ana_Pereira_2.docx"]
+        assert zf.read("Ana_Pereira.docx") == b"PK-ana-1"
+        assert zf.read("Ana_Pereira_2.docx") == b"PK-ana-2"
+
+    # Subset containing only non-matching / foreign / busy IDs returns 404
+    empty_subset = await api_client.get(
+        f"/api/positions/{pos.id}/reports.zip",
+        params=[("candidate_ids", str(c_other.id)), ("candidate_ids", str(c_busy.id))],
+    )
+    assert empty_subset.status_code == 404
+
+
+
 
 
 

@@ -310,7 +310,13 @@ export async function deletePosition(id: string): Promise<void> {
 
 export const reportDownloadUrl = (positionId: string, candidateId: string) =>
   `/api/positions/${positionId}/candidates/${candidateId}/report`;
-export const positionZipUrl = (positionId: string) => `/api/positions/${positionId}/reports.zip`;
+export const positionZipUrl = (positionId: string, candidateIds?: string[]) => {
+  const base = `/api/positions/${positionId}/reports.zip`;
+  if (!candidateIds || candidateIds.length === 0) return base;
+  const params = new URLSearchParams();
+  for (const id of candidateIds) params.append("candidate_ids", id);
+  return `${base}?${params.toString()}`;
+};
 
 function parseDownloadFilename(header: string | null, fallback: string): string {
   if (!header) return fallback;
@@ -367,8 +373,9 @@ export async function downloadCandidateReport(
 export async function downloadPositionReportsZip(
   positionId: string,
   fallbackFileName: string,
+  candidateIds?: string[],
 ): Promise<void> {
-  await downloadFile(positionZipUrl(positionId), fallbackFileName);
+  await downloadFile(positionZipUrl(positionId, candidateIds), fallbackFileName);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -609,12 +616,12 @@ export async function replaceCv(positionId: string, candidateId: string, file: F
 
 export async function regenerateReports(
   positionId: string,
-  candidateIds: string[],
+  candidateIds?: string[],
   options?: { bulk?: boolean },
 ): Promise<void> {
-  if (candidateIds.length === 0) return;
+  if (candidateIds !== undefined && candidateIds.length === 0) return;
 
-  if (!options?.bulk && candidateIds.length === 1) {
+  if (!options?.bulk && candidateIds && candidateIds.length === 1) {
     const candidateId = candidateIds[0]!;
     const { response, error } = await api.POST(
       "/api/positions/{position_id}/candidates/{candidate_id}/regenerate",
@@ -628,7 +635,7 @@ export async function regenerateReports(
 
   const { response, error } = await api.POST("/api/positions/{position_id}/regenerate", {
     params: { path: { position_id: positionId } },
-    body: { candidate_ids: candidateIds },
+    body: candidateIds ? { candidate_ids: candidateIds } : {},
   });
   assertOk(response, error, "Unable to regenerate reports.");
 }

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PositionScreen } from "./position-screen";
 import type { PositionEvent } from "@/lib/data";
@@ -30,6 +31,7 @@ const mockReportError = vi.fn((err: unknown) =>
 
 const mocks = vi.hoisted(() => ({
   replace: vi.fn(),
+  push: vi.fn(),
   listPositions: vi.fn().mockResolvedValue([]),
   getPosition: vi.fn<() => Promise<PositionDetail>>(),
   uploadCvs: vi.fn(),
@@ -43,7 +45,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: mocks.replace, push: vi.fn() }),
+  useRouter: () => ({ replace: mocks.replace, push: mocks.push }),
   usePathname: () => "/positions/pos-1",
 }));
 
@@ -146,6 +148,8 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     const coverFile = new File(["%PDF-1.4"], "cover_letter.pdf", { type: "application/pdf" });
 
     await user.upload(fileInput, [goodFile, coverFile]);
+    expect(mocks.uploadCvs).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "Generate 2 reports" }));
 
     await waitFor(() => expect(mocks.uploadCvs).toHaveBeenCalledTimes(1));
     const uploadedItems = mocks.uploadCvs.mock.calls[0]?.[1] as {
@@ -271,7 +275,7 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     await user.click(regenAllBtn);
 
     await waitFor(() =>
-      expect(mocks.regenerateReports).toHaveBeenCalledWith("pos-1", ["cand-a"], { bulk: true }),
+      expect(mocks.regenerateReports).toHaveBeenCalledWith("pos-1", undefined, { bulk: true }),
     );
 
     // Live SSE moves the sole Ready report into extracting -> Download all (.zip) disables live
@@ -397,18 +401,33 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     await user.click(within(sheet).getByRole("button", { name: /download \.docx/i }));
     expect(await within(sheet).findByText("Generated report file not found.")).toBeInTheDocument();
 
-    // Non-PDF CV replacement is rejected inline in the sheet
+    // Non-PDF CV replacement is rejected inline in the sheet with no Replace button
     const sheetInput = sheet.querySelector('input[type="file"]') as HTMLInputElement;
     const badFile = new File(["hello"], "notes.txt", { type: "text/plain" });
     fireEvent.change(sheetInput, { target: { files: [badFile] } });
     expect(
-      await within(sheet).findByText("Only PDF CVs can be uploaded. Skipped: notes.txt"),
+      await within(sheet).findByText("Not a PDF · won't be uploaded"),
     ).toBeInTheDocument();
+    expect(within(sheet).queryByRole("button", { name: "Replace and regenerate" })).not.toBeInTheDocument();
     expect(mocks.replaceCv).not.toHaveBeenCalled();
 
-    // Valid PDF calls replaceCv, disables sheet actions while busy, and tracks live SSE status
+    // Over-10 MB PDF is also rejected inline in the sheet
+    const oversizedPdf = new File(["%PDF"], "giant.pdf", { type: "application/pdf" });
+    Object.defineProperty(oversizedPdf, "size", { value: 11 * 1024 * 1024 });
+    fireEvent.change(sheetInput, { target: { files: [oversizedPdf] } });
+    expect(
+      await within(sheet).findByText("Over 10 MB · won't be uploaded"),
+    ).toBeInTheDocument();
+    expect(within(sheet).queryByRole("button", { name: "Replace and regenerate" })).not.toBeInTheDocument();
+
+    // Valid PDF shows inline confirm before calling replaceCv
     const newerPdf = new File(["%PDF-1.4"], "henrik_2026.pdf", { type: "application/pdf" });
     fireEvent.change(sheetInput, { target: { files: [newerPdf] } });
+    expect(await within(sheet).findByText(/Replace the CV with/i)).toBeInTheDocument();
+    expect(within(sheet).getByText("henrik_2026.pdf")).toBeInTheDocument();
+    expect(mocks.replaceCv).not.toHaveBeenCalled();
+
+    await user.click(within(sheet).getByRole("button", { name: "Replace and regenerate" }));
     await waitFor(() => expect(mocks.replaceCv).toHaveBeenCalledWith("pos-1", "cand-1", newerPdf));
 
     act(() => {
@@ -543,6 +562,7 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     const replayedFile = new File(["%PDF-1.4"], "henrik_dahl.pdf", { type: "application/pdf" });
     const lostFile = new File(["%PDF-1.4"], "lost_upload.pdf", { type: "application/pdf" });
     await user.upload(fileInput, [replayedFile, lostFile]);
+    await user.click(await screen.findByRole("button", { name: "Generate 2 reports" }));
 
     await waitFor(() => expect(mocks.uploadCvs).toHaveBeenCalledTimes(1));
     const uploadedItems = mocks.uploadCvs.mock.calls[0]?.[1] as { clientId: string }[];
@@ -621,5 +641,354 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     await screen.findByRole("heading", { name: "Chief Financial Officer" });
     await waitFor(() => expect(mocks.subscribeToPosition).toHaveBeenCalledTimes(1));
     expect(document.title).toBe("Chief Financial Officer · Fabrikam");
+  });
+
+  it("stages CVs with client-side validation, deduplication, 25-file cap, cancel, and posts only valid files on Generate", async () => {
+    const user = userEvent.setup();
+    mocks.subscribeToPosition.mockReturnValue(() => {});
+    mocks.getPosition.mockResolvedValue(basePosition({ activeTemplateVersion: 4 }));
+    mocks.uploadCvs.mockResolvedValue({ accepted: [], rejected: [] });
+
+    render(
+      <TooltipProvider>
+        <PositionScreen positionId="pos-1" />
+      </TooltipProvider>,
+    );
+    await screen.findByText("Upload candidate CVs");
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const validPdf = new File(["%PDF-1.4"], "ana-pereira-cv.pdf", { type: "application/pdf" });
+    const docxFile = new File(["docx"], "cover-letter.docx", {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+    const bigPdf = new File(["%PDF"], "portfolio-scan.pdf", { type: "application/pdf" });
+    Object.defineProperty(bigPdf, "size", { value: 11 * 1024 * 1024 });
+
+    fireEvent.change(fileInput, { target: { files: [validPdf, docxFile, bigPdf] } });
+
+    expect(await screen.findByText("Upload CVs · 3 files")).toBeInTheDocument();
+    expect(screen.getByText("Reports use template v4.")).toBeInTheDocument();
+    expect(screen.getByText("Not a PDF · won't be uploaded")).toBeInTheDocument();
+    expect(screen.getByText("Over 10 MB · won't be uploaded")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Generate 1 report" })).toBeEnabled();
+    expect(mocks.uploadCvs).not.toHaveBeenCalled();
+
+    // Duplicate (same name + size) added via Add more is silently ignored
+    const stagingInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const dupValidPdf = new File(["%PDF-1.4"], "ana-pereira-cv.pdf", { type: "application/pdf" });
+    fireEvent.change(stagingInput, { target: { files: [dupValidPdf] } });
+    expect(screen.getByText("Upload CVs · 3 files")).toBeInTheDocument();
+
+    // Removing the only valid file leaves invalid rows and disables Generate
+    await user.click(screen.getByRole("button", { name: "Remove ana-pereira-cv.pdf" }));
+    expect(screen.getByText("No PDFs to upload.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Generate reports" })).toBeDisabled();
+
+    // Adding 26 valid files blocks CTA with live count
+    const twentySixPdfs = Array.from(
+      { length: 26 },
+      (_, idx) => new File(["%PDF-1.4"], `cv-${idx + 1}.pdf`, { type: "application/pdf" }),
+    );
+    fireEvent.change(stagingInput, { target: { files: twentySixPdfs } });
+    expect(screen.getByText("Up to 25 files per upload. Remove 1 to continue.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Generate 26 reports" })).toBeDisabled();
+
+    // Cancel empties the staging list and restores empty Dropzone
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("Upload candidate CVs")).toBeInTheDocument();
+    expect(mocks.uploadCvs).not.toHaveBeenCalled();
+
+    // Re-stage 1 valid + 1 invalid and click Generate -> posts only the valid file
+    const dropzoneInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(dropzoneInput, { target: { files: [validPdf, docxFile] } });
+    await user.click(await screen.findByRole("button", { name: "Generate 1 report" }));
+
+    await waitFor(() => expect(mocks.uploadCvs).toHaveBeenCalledTimes(1));
+    const posted = mocks.uploadCvs.mock.calls[0]?.[1] as { file: File }[];
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.file.name).toBe("ana-pereira-cv.pdf");
+    expect(screen.queryByText("Upload CVs · 2 files")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Uploaded CVs" })).toBeInTheDocument();
+  });
+
+  it("handles all-ready toast, mixed-batch pinned summary with Discard all, all-failed title, and Upload CVs lock", async () => {
+    const user = userEvent.setup();
+    const toastSuccessSpy = vi.spyOn(toast, "success");
+    let emitEvent: ((ev: PositionEvent) => void) | null = null;
+    mocks.subscribeToPosition.mockImplementation((_id: string, onEvent: (ev: PositionEvent) => void) => {
+      emitEvent = onEvent;
+      return () => {};
+    });
+
+    const cand1 = baseCandidate({ id: "cand-1", fullName: "Ana Pereira" });
+    const cand2 = baseCandidate({ id: "cand-2", fullName: "Bruno Silva", reportFileName: "Bruno_Silva.docx" });
+
+    mocks.getPosition
+      .mockResolvedValueOnce(basePosition())
+      .mockResolvedValueOnce(basePosition({ candidateCount: 1, readyCount: 1, candidates: [cand1] }))
+      .mockResolvedValue(basePosition({ candidateCount: 2, readyCount: 2, candidates: [cand1, cand2] }));
+    mocks.uploadCvs.mockResolvedValue({ accepted: [], rejected: [] });
+
+    render(
+      <TooltipProvider>
+        <PositionScreen positionId="pos-1" />
+      </TooltipProvider>,
+    );
+    await screen.findByText("Upload candidate CVs");
+
+    // 1. All-ready batch collapses with toast and New badge
+    const f1 = new File(["%PDF-1.4"], "ana.pdf", { type: "application/pdf" });
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: [f1] },
+    });
+    await user.click(await screen.findByRole("button", { name: "Generate 1 report" }));
+    await waitFor(() => expect(mocks.uploadCvs).toHaveBeenCalledTimes(1));
+    const id1 = (mocks.uploadCvs.mock.calls[0]?.[1] as { clientId: string }[])[0]!.clientId;
+
+    act(() => {
+      emitEvent?.({ type: "job", clientId: id1, job: { kind: "ready", candidateId: "cand-1" }, candidateName: "Ana Pereira" });
+    });
+
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Uploaded CVs" })).not.toBeInTheDocument());
+    expect(toastSuccessSpy).toHaveBeenCalledWith("1 report ready");
+    expect(await screen.findByText("New")).toBeInTheDocument();
+
+    // 2. Mixed batch: 1 ready + 1 not a CV + 1 failed -> pinned summary with Discard all & Upload CVs disabled
+    const f2 = new File(["%PDF-1.4"], "bruno.pdf", { type: "application/pdf" });
+    const f3 = new File(["%PDF-1.4"], "cover.pdf", { type: "application/pdf" });
+    const f4 = new File(["%PDF-1.4"], "scan.pdf", { type: "application/pdf" });
+    const headerInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(headerInput, { target: { files: [f2, f3, f4] } });
+    await user.click(await screen.findByRole("button", { name: "Generate 3 reports" }));
+    await waitFor(() => expect(mocks.uploadCvs).toHaveBeenCalledTimes(2));
+    const [id2, id3, id4] = (mocks.uploadCvs.mock.calls[1]?.[1] as { clientId: string }[]).map((i) => i.clientId);
+
+    // While running, Upload CVs is disabled
+    expect(screen.getByRole("button", { name: /upload cvs/i })).toBeDisabled();
+
+    act(() => {
+      emitEvent?.({ type: "job", clientId: id2!, job: { kind: "ready", candidateId: "cand-2" }, candidateName: "Bruno Silva" });
+      emitEvent?.({ type: "job", clientId: id3!, job: { kind: "flagged", reason: "not_cv" } });
+      emitEvent?.({ type: "job", clientId: id4!, job: { kind: "failed", message: "We couldn't read this file." } });
+    });
+
+    expect(await screen.findByText("Batch finished · 1 ready · 1 not a CV · 1 failed")).toBeInTheDocument();
+    expect(screen.getByText("2 files need your decision. They aren't saved until you do.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /upload cvs/i })).toBeDisabled();
+
+    // Newest ready candidate (Bruno Silva) appears first in the table above Ana Pereira
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(rows[0]).toHaveTextContent("Bruno Silva");
+    expect(rows[1]).toHaveTextContent("Ana Pereira");
+
+    // Discard all collapses the panel and shows Batch closed toast
+    await user.click(screen.getByRole("button", { name: "Discard all" }));
+    expect(screen.queryByRole("region", { name: "Uploaded CVs" })).not.toBeInTheDocument();
+    expect(toastSuccessSpy).toHaveBeenCalledWith("Batch closed · 1 report ready");
+    expect(screen.getByRole("button", { name: /upload cvs/i })).toBeEnabled();
+
+    // 3. All-failed batch shows "None of the 2 files could be processed"
+    const f5 = new File(["%PDF-1.4"], "bad1.pdf", { type: "application/pdf" });
+    const f6 = new File(["%PDF-1.4"], "bad2.pdf", { type: "application/pdf" });
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: [f5, f6] },
+    });
+    await user.click(await screen.findByRole("button", { name: "Generate 2 reports" }));
+    await waitFor(() => expect(mocks.uploadCvs).toHaveBeenCalledTimes(3));
+    const [id5, id6] = (mocks.uploadCvs.mock.calls[2]?.[1] as { clientId: string }[]).map((i) => i.clientId);
+
+    act(() => {
+      emitEvent?.({ type: "job", clientId: id5!, job: { kind: "failed", message: "Corrupt" } });
+      emitEvent?.({ type: "job", clientId: id6!, job: { kind: "flagged", reason: "not_cv" } });
+    });
+    expect(await screen.findByText("None of the 2 files could be processed")).toBeInTheDocument();
+    toastSuccessSpy.mockRestore();
+  });
+
+  it("supports multi-select checkboxes, bulk action bar (single .docx, subset .zip, bulk regen, 409 inline error, Clear/Esc), and Consultant Regenerate all reports confirm", async () => {
+    const user = userEvent.setup();
+    let emitEvent: ((ev: PositionEvent) => void) | null = null;
+    mocks.subscribeToPosition.mockImplementation((_id: string, onEvent: (ev: PositionEvent) => void) => {
+      emitEvent = onEvent;
+      return () => {};
+    });
+
+    const cand1 = baseCandidate({ id: "cand-1", fullName: "Ana Pereira", templateVersion: 4, reportFileName: "Ana_Pereira.docx" });
+    const cand2 = baseCandidate({ id: "cand-2", fullName: "Bruno Silva", templateVersion: 4, reportFileName: "Bruno_Silva.docx" });
+
+    mocks.getPosition.mockResolvedValue(
+      basePosition({
+        activeTemplateVersion: 4,
+        candidateCount: 2,
+        readyCount: 2,
+        candidates: [cand1, cand2],
+      }),
+    );
+    mocks.downloadCandidateReport.mockResolvedValue(undefined);
+    mocks.downloadPositionReportsZip.mockResolvedValue(undefined);
+    mocks.regenerateReports.mockResolvedValue(undefined);
+
+    render(
+      <TooltipProvider>
+        <PositionScreen positionId="pos-1" />
+      </TooltipProvider>,
+    );
+
+    await screen.findByText("Ana Pereira");
+
+    // Selecting 1 row via checkbox does NOT open the sheet and shows Download .docx
+    await user.click(screen.getByRole("checkbox", { name: "Select Ana Pereira" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    const toolbar = screen.getByRole("toolbar", { name: "Bulk actions" });
+    expect(within(toolbar).getByText("1 selected")).toBeInTheDocument();
+    expect(within(toolbar).getByRole("button", { name: /download \.docx/i })).toBeInTheDocument();
+
+    await user.click(within(toolbar).getByRole("button", { name: /download \.docx/i }));
+    await waitFor(() =>
+      expect(mocks.downloadCandidateReport).toHaveBeenCalledWith("pos-1", "cand-1", "Ana_Pereira.docx"),
+    );
+    // Selection is kept after download
+    expect(within(toolbar).getByText("1 selected")).toBeInTheDocument();
+
+    // Header checkbox selects all -> Download selected (.zip)
+    await user.click(within(toolbar).getByRole("checkbox", { name: "Select all candidates" }));
+    expect(within(toolbar).getByText("2 selected")).toBeInTheDocument();
+    await user.click(within(toolbar).getByRole("button", { name: /download selected \(\.zip\)/i }));
+    await waitFor(() =>
+      expect(mocks.downloadPositionReportsZip).toHaveBeenCalledWith(
+        "pos-1",
+        "Chief Financial Officer_Contoso Energy_reports.zip",
+        ["cand-1", "cand-2"],
+      ),
+    );
+
+    // 409 busy error on Regenerate selected stays inline in the bar and keeps selection
+    mocks.regenerateReports.mockRejectedValueOnce(new Error("Wait for the current regeneration to finish."));
+    await user.click(within(toolbar).getByRole("button", { name: /regenerate selected/i }));
+    expect(
+      await within(toolbar).findByText("Wait for the current regeneration to finish."),
+    ).toBeInTheDocument();
+    expect(within(toolbar).getByText("2 selected")).toBeInTheDocument();
+
+    // Successful Regenerate selected calls bulk endpoint, clears selection, and opens RegeneratePanel
+    await user.click(within(toolbar).getByRole("button", { name: /regenerate selected/i }));
+    await waitFor(() =>
+      expect(mocks.regenerateReports).toHaveBeenLastCalledWith("pos-1", ["cand-1", "cand-2"], {
+        bulk: true,
+      }),
+    );
+    expect(screen.queryByRole("toolbar", { name: "Bulk actions" })).not.toBeInTheDocument();
+
+    act(() => {
+      emitEvent?.({ type: "report", candidateId: "cand-1", status: "extracting" });
+    });
+    expect(screen.getByRole("region", { name: "Regenerating reports" })).toBeInTheDocument();
+
+    // While regenerating, selecting a row disables Regenerate selected
+    await user.click(screen.getByRole("checkbox", { name: "Select Bruno Silva" }));
+    expect(
+      within(screen.getByRole("toolbar", { name: "Bulk actions" })).getByRole("button", {
+        name: /regenerate selected/i,
+      }),
+    ).toBeDisabled();
+
+    // Clear deselects all
+    await user.click(within(screen.getByRole("toolbar", { name: "Bulk actions" })).getByRole("button", { name: /clear/i }));
+    expect(screen.queryByRole("toolbar", { name: "Bulk actions" })).not.toBeInTheDocument();
+
+    // Finish regeneration so menu item is enabled
+    act(() => {
+      emitEvent?.({ type: "report", candidateId: "cand-1", status: "ready" });
+    });
+
+    // Consultant sees ⋯ menu with Regenerate all reports… (and NOT Delete position…)
+    await user.click(screen.getByRole("button", { name: "More position actions" }));
+    expect(screen.queryByRole("menuitem", { name: /delete position/i })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("menuitem", { name: /regenerate all reports/i }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Regenerate all 2 reports?")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Every report already uses template v4/i)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Regenerate 2 reports" }));
+    await waitFor(() =>
+      expect(mocks.regenerateReports).toHaveBeenLastCalledWith("pos-1", undefined, { bulk: true }),
+    );
+  });
+
+  it("intercepts in-app links, Sign out, and popstate with LeaveGuardDialog for uploading, processing, and undecided batches without guarding staging", async () => {
+    const user = userEvent.setup();
+    let emitEvent: ((ev: PositionEvent) => void) | null = null;
+    mocks.subscribeToPosition.mockImplementation((_id: string, onEvent: (ev: PositionEvent) => void) => {
+      emitEvent = onEvent;
+      return () => {};
+    });
+
+    let resolveUpload!: (v: { accepted: never[]; rejected: never[] }) => void;
+    mocks.uploadCvs.mockReturnValue(
+      new Promise((resolve) => {
+        resolveUpload = resolve;
+      }),
+    );
+    mocks.getPosition.mockResolvedValue(basePosition());
+
+    render(
+      <TooltipProvider>
+        <PositionScreen positionId="pos-1" />
+      </TooltipProvider>,
+    );
+    await screen.findByText("Upload candidate CVs");
+
+    // 1. Staging list is NOT guarded
+    const f1 = new File(["%PDF-1.4"], "cover.pdf", { type: "application/pdf" });
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: [f1] },
+    });
+    expect(await screen.findByText("Upload CVs · 1 file")).toBeInTheDocument();
+    const breadcrumbPositions = within(
+      screen.getByRole("navigation", { name: "Breadcrumb" }),
+    ).getByRole("link", { name: "Positions" });
+    await user.click(breadcrumbPositions);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    // 2. Uploading state (C): clicking breadcrumb link opens LeaveGuardDialog
+    await user.click(screen.getByRole("button", { name: "Generate 1 report" }));
+    await waitFor(() => expect(mocks.uploadCvs).toHaveBeenCalledTimes(1));
+    const clientId = (mocks.uploadCvs.mock.calls[0]?.[1] as { clientId: string }[])[0]!.clientId;
+
+    await user.click(breadcrumbPositions);
+    const uploadDialog = await screen.findByRole("alertdialog");
+    expect(within(uploadDialog).getByText("Leave before the upload finishes?")).toBeInTheDocument();
+    expect(within(uploadDialog).getByText(/1 file hasn't finished uploading/i)).toBeInTheDocument();
+    await user.click(within(uploadDialog).getByRole("button", { name: "Stay" }));
+    expect(mocks.push).not.toHaveBeenCalled();
+
+    // 3. Processing state (B): clicking Sign out opens LeaveGuardDialog
+    await act(async () => {
+      resolveUpload({ accepted: [], rejected: [] });
+    });
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    const procDialog = await screen.findByRole("alertdialog");
+    expect(within(procDialog).getByText("Leave while 1 file is processing?")).toBeInTheDocument();
+    await user.click(within(procDialog).getByRole("button", { name: "Stay" }));
+    expect(mockSignOut).not.toHaveBeenCalled();
+
+    // 4. Undecided state (A): browser popstate opens LeaveGuardDialog
+    act(() => {
+      emitEvent?.({ type: "job", clientId, job: { kind: "flagged", reason: "not_cv" } });
+    });
+    act(() => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    const popDialog = await screen.findByRole("alertdialog");
+    expect(within(popDialog).getByText("Leave without deciding on 1 file?")).toBeInTheDocument();
+    expect(within(popDialog).getByText(/1 not a CV/i)).toBeInTheDocument();
+    await user.click(within(popDialog).getByRole("button", { name: "Stay and review" }));
+
+    // 5. Confirming Leave anyway on Sign out proceeds with signOut
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    const signOutDialog = await screen.findByRole("alertdialog");
+    await user.click(within(signOutDialog).getByRole("button", { name: "Leave anyway" }));
+    expect(mockSignOut).toHaveBeenCalledTimes(1);
   });
 });
