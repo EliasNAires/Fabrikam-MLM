@@ -115,8 +115,8 @@ Classify outline elements into five buckets:
      entry row and list ALL remaining example/placeholder rows of that section in
      `extra_example_anchors` so the renderer deletes them. For section_nested this means
      EVERY example paragraph under the section after the prototype (company description,
-     role lines, and bullet highlights), up to the next section heading. NEVER emit separate Role 1 /
-     Role 2 / Entry fields.
+     role lines, and bullet highlights), up to the next section heading.
+     NEVER emit separate Role 1 / Role 2 / Entry fields.
    - Inside each target, use `fill_pattern`: "table_cell" ONLY for `tN_rN_cN` table cells
      (never for `pN` paragraphs); "label_value" for `Label:\\t` or `Label: value` paragraphs;
      "inline" for substring replacement (with `placeholder` set to the exact substring);
