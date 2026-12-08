@@ -1,5 +1,7 @@
 import copy
+import logging
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -9,9 +11,12 @@ from typing import Any, Literal
 from docx import Document
 from docx.table import Table, _Cell, _Row
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 
 from app.services.cv_extraction import template_has_bold_instruction
 from app.services.templates import normalize_label
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_DATE_STRFTIME = "%-d %B %Y"
 
@@ -230,14 +235,125 @@ def _set_label_value(paragraph: Paragraph, value: str, fallback_label: str) -> N
         _set_paragraph_text(paragraph, f"{prefix}{value}")
 
 
-def _set_inline(paragraph: Paragraph, placeholder: str | None, value: str) -> None:
-    """Replace placeholder across run splits, writing into the first run and clearing the rest."""
+def _log_missing_anchor(
+    *,
+    template_id: str | None,
+    anchor_id: str,
+    field_key: str,
+) -> None:
+    logger.warning(
+        "docx_missing_anchor template_id=%s anchor_id=%s field_key=%s",
+        template_id or "unknown",
+        anchor_id,
+        field_key,
+        extra={
+            "fields": {
+                "event": "docx_missing_anchor",
+                "template_id": template_id,
+                "anchor_id": anchor_id,
+                "field_key": field_key,
+            }
+        },
+    )
+
+
+def _log_missing_inline_placeholder(
+    *,
+    template_id: str | None,
+    anchor_id: str,
+    field_key: str,
+) -> None:
+    logger.warning(
+        "docx_inline_placeholder_missing template_id=%s anchor_id=%s field_key=%s",
+        template_id or "unknown",
+        anchor_id,
+        field_key,
+        extra={
+            "fields": {
+                "event": "docx_inline_placeholder_missing",
+                "template_id": template_id,
+                "anchor_id": anchor_id,
+                "field_key": field_key,
+            }
+        },
+    )
+
+
+def _resolve_anchor(
+    anchors: dict[str, _AnchorRef],
+    anchor_id: str,
+    *,
+    template_id: str | None,
+    field_key: str,
+) -> _AnchorRef | None:
+    ref = anchors.get(anchor_id)
+    if ref is None:
+        _log_missing_anchor(
+            template_id=template_id,
+            anchor_id=anchor_id,
+            field_key=field_key,
+        )
+    return ref
+
+
+def _replace_span_in_runs(runs: list[Run], start: int, end: int, value: str) -> None:
+    """Replace character range [start, end) across runs while keeping surrounding run styles."""
+    consumed = 0
+    for run in runs:
+        run_text = run.text
+        run_start = consumed
+        run_end = consumed + len(run_text)
+        consumed = run_end
+        if run_end <= start or run_start >= end:
+            continue
+        if run_start <= start < run_end:
+            prefix = run_text[: start - run_start]
+            suffix = run_text[end - run_start :] if end <= run_end else ""
+            run.text = f"{prefix}{value}{suffix}"
+        elif run_end <= end:
+            run.text = ""
+        else:
+            run.text = run_text[end - run_start :]
+
+
+def _set_inline(
+    paragraph: Paragraph,
+    placeholder: str | None,
+    value: str,
+    *,
+    template_id: str | None = None,
+    anchor_id: str = "",
+    field_key: str = "",
+) -> None:
+    """Replace placeholder span(s) in-place, preserving surrounding intra-paragraph run styles."""
     full_text = paragraph.text
-    if placeholder and placeholder in full_text:
-        updated = full_text.replace(placeholder, value)
-    else:
-        updated = value
-    _set_paragraph_text(paragraph, updated)
+    if not placeholder or placeholder not in full_text:
+        _log_missing_inline_placeholder(
+            template_id=template_id,
+            anchor_id=anchor_id,
+            field_key=field_key,
+        )
+        _set_paragraph_text(paragraph, value)
+        return
+
+    runs = list(paragraph.runs)
+    joined_runs = "".join(run.text for run in runs)
+    if not runs or placeholder not in joined_runs:
+        _set_paragraph_text(paragraph, full_text.replace(placeholder, value))
+        return
+
+    matches: list[int] = []
+    cursor = 0
+    step = len(placeholder)
+    while True:
+        idx = joined_runs.find(placeholder, cursor)
+        if idx == -1:
+            break
+        matches.append(idx)
+        cursor = idx + step
+
+    for start in reversed(matches):
+        _replace_span_in_runs(runs, start, start + step, value)
 
 
 def _apply_scalar_target(
@@ -247,6 +363,8 @@ def _apply_scalar_target(
     placeholder: str | None,
     label: str,
     value: str,
+    template_id: str | None = None,
+    field_key: str = "",
 ) -> None:
     if fill_pattern == "table_cell" and ref.cell is not None:
         _set_cell_text(ref.cell, value)
@@ -257,7 +375,14 @@ def _apply_scalar_target(
     if fill_pattern == "label_value":
         _set_label_value(paragraph, value, label)
     elif fill_pattern == "inline":
-        _set_inline(paragraph, placeholder, value)
+        _set_inline(
+            paragraph,
+            placeholder,
+            value,
+            template_id=template_id,
+            anchor_id=ref.anchor,
+            field_key=field_key,
+        )
     else:
         _set_paragraph_text(paragraph, value)
 
@@ -360,10 +485,15 @@ def _schedule_scalar_list(
     label: str,
     items: list[str],
     clones: list[tuple[int, Callable[[], None]]],
+    template_id: str | None = None,
+    field_key: str = "",
 ) -> None:
     joined = ", ".join(items)
     for target in targets:
-        ref = anchors.get(str(target.get("anchor") or ""))
+        anchor_id = str(target.get("anchor") or "")
+        ref = _resolve_anchor(
+            anchors, anchor_id, template_id=template_id, field_key=field_key
+        )
         if ref is None:
             continue
         pattern = str(target.get("fill_pattern") or "whole_line")
@@ -374,6 +504,8 @@ def _schedule_scalar_list(
                 placeholder=target.get("placeholder"),
                 label=label,
                 value=joined,
+                template_id=template_id,
+                field_key=field_key,
             )
         elif ref.paragraph is not None:
             proto_p = ref.paragraph._p
@@ -407,9 +539,14 @@ def _schedule_section_list(
     allow_bold: bool,
     clones: list[tuple[int, Callable[[], None]]],
     style_proto_ref: _AnchorRef | None = None,
+    template_id: str | None = None,
+    field_key: str = "",
 ) -> None:
     for target in targets:
-        ref = anchors.get(str(target.get("anchor") or ""))
+        anchor_id = str(target.get("anchor") or "")
+        ref = _resolve_anchor(
+            anchors, anchor_id, template_id=template_id, field_key=field_key
+        )
         if ref is None:
             continue
         if ref.row is not None and ref.table is not None:
@@ -480,9 +617,14 @@ def _schedule_section_nested(
     label: str,
     companies: list[dict[str, Any]],
     clones: list[tuple[int, Callable[[], None]]],
+    template_id: str | None = None,
+    field_key: str = "",
 ) -> None:
     for target in targets:
-        ref = anchors.get(str(target.get("anchor") or ""))
+        anchor_id = str(target.get("anchor") or "")
+        ref = _resolve_anchor(
+            anchors, anchor_id, template_id=template_id, field_key=field_key
+        )
         if ref is None:
             continue
         if ref.row is not None and ref.table is not None:
@@ -601,8 +743,10 @@ def render_candidate_report(
     hiring_company: str,
     prepared_by_email: str,
     generated_at: datetime,
+    template_id: uuid.UUID | str | None = None,
 ) -> RenderedReport:
     """Deterministically populate a .docx template from TEMPLATE.schema + extracted_data."""
+    tpl_id_str = str(template_id) if template_id is not None else None
     document = Document(BytesIO(template_docx_bytes))
     anchors, body_paragraphs = _build_anchor_map(document)
     anchors, body_paragraphs = _protect_manual_targets(template_schema, anchors, body_paragraphs)
@@ -627,8 +771,14 @@ def render_candidate_report(
         if not isinstance(meta, dict):
             continue
         kind = str(meta.get("kind") or "")
-        ref = anchors.get(str(meta.get("anchor") or ""))
-        if ref is None or kind not in cover_values:
+        if kind not in cover_values:
+            continue
+        anchor_id = str(meta.get("anchor") or "")
+        cover_key = f"cover:{kind}"
+        ref = _resolve_anchor(
+            anchors, anchor_id, template_id=tpl_id_str, field_key=cover_key
+        )
+        if ref is None:
             continue
         _apply_scalar_target(
             ref,
@@ -636,6 +786,8 @@ def render_candidate_report(
             placeholder=meta.get("placeholder"),
             label=str(meta.get("label") or kind),
             value=cover_values[kind],
+            template_id=tpl_id_str,
+            field_key=cover_key,
         )
 
     # Structural operations queued with order_rank and executed bottom-to-top.
@@ -656,10 +808,13 @@ def render_candidate_report(
     for inst in template_schema.get("instructions") or []:
         if not isinstance(inst, dict) or inst.get("dismissed"):
             continue
+        inst_key = f"instruction:{inst.get('id') or 'unknown'}"
         for anchor_id in inst.get("anchors") or []:
             aid = str(anchor_id)
             instruction_anchor_ids.add(aid)
-            _schedule_delete(anchors.get(aid))
+            _schedule_delete(
+                _resolve_anchor(anchors, aid, template_id=tpl_id_str, field_key=inst_key)
+            )
 
     section_kept_count: dict[str, int] = {}
     section_removed_min_rank: dict[str, int] = {}
@@ -670,7 +825,8 @@ def render_candidate_report(
             continue
 
         lock = field.get("lock")
-        label = str(field.get("label") or field.get("key") or "").strip()
+        field_key = str(field.get("key") or "")
+        label = str(field.get("label") or field_key).strip()
         section = str(field.get("section") or "").strip() or None
         kind = str(field.get("kind") or "single")
         missing_policy = str(field.get("missing_policy") or "leave_blank")
@@ -683,15 +839,22 @@ def render_candidate_report(
             continue
 
         for extra_id in extra_anchors:
-            _schedule_delete(anchors.get(extra_id))
+            _schedule_delete(
+                _resolve_anchor(anchors, extra_id, template_id=tpl_id_str, field_key=field_key)
+            )
 
-        value = field_values.get(str(field.get("key") or ""))
+        value = field_values.get(field_key)
         if _is_missing_value(value):
             effective_policy = "leave_blank" if lock == "contact" else missing_policy
             if effective_policy == "remove_line":
                 min_rank: int | None = None
                 for target in targets:
-                    ref = anchors.get(str(target.get("anchor") or ""))
+                    ref = _resolve_anchor(
+                        anchors,
+                        str(target.get("anchor") or ""),
+                        template_id=tpl_id_str,
+                        field_key=field_key,
+                    )
                     if ref is not None:
                         _schedule_delete(ref)
                         if min_rank is None or ref.order_rank < min_rank:
@@ -722,7 +885,12 @@ def render_candidate_report(
                 if section:
                     section_kept_count[section] = section_kept_count.get(section, 0) + 1
                 for target in targets:
-                    ref = anchors.get(str(target.get("anchor") or ""))
+                    ref = _resolve_anchor(
+                        anchors,
+                        str(target.get("anchor") or ""),
+                        template_id=tpl_id_str,
+                        field_key=field_key,
+                    )
                     if ref is None:
                         continue
                     is_heading = (
@@ -744,6 +912,8 @@ def render_candidate_report(
                         placeholder=target.get("placeholder"),
                         label=label,
                         value="",
+                        template_id=tpl_id_str,
+                        field_key=field_key,
                     )
             continue
 
@@ -753,7 +923,12 @@ def render_candidate_report(
         if kind == "single":
             text_value = str(value).strip()
             for target in targets:
-                ref = anchors.get(str(target.get("anchor") or ""))
+                ref = _resolve_anchor(
+                    anchors,
+                    str(target.get("anchor") or ""),
+                    template_id=tpl_id_str,
+                    field_key=field_key,
+                )
                 if ref is not None:
                     _apply_scalar_target(
                         ref,
@@ -761,6 +936,8 @@ def render_candidate_report(
                         placeholder=target.get("placeholder"),
                         label=label,
                         value=text_value,
+                        template_id=tpl_id_str,
+                        field_key=field_key,
                     )
         elif kind == "list":
             _schedule_scalar_list(
@@ -769,6 +946,8 @@ def render_candidate_report(
                 label=label,
                 items=[str(v).strip() for v in value if str(v).strip()],
                 clones=clones,
+                template_id=tpl_id_str,
+                field_key=field_key,
             )
         elif kind == "section_list":
             # If the primary target also holds an editorial instruction, borrow styling
@@ -788,6 +967,8 @@ def render_candidate_report(
                 allow_bold=allow_bold,
                 clones=clones,
                 style_proto_ref=style_proto_ref,
+                template_id=tpl_id_str,
+                field_key=field_key,
             )
         elif kind == "section_nested":
             _schedule_section_nested(
@@ -796,6 +977,8 @@ def render_candidate_report(
                 label=label,
                 companies=[c for c in value if isinstance(c, dict)],
                 clones=clones,
+                template_id=tpl_id_str,
+                field_key=field_key,
             )
 
     # 4. Drop headings of scalar sections where every single field was removed (FR-13)

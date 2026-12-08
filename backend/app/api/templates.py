@@ -14,6 +14,7 @@ from app.adapters.ai import AIClient, create_ai_client
 from app.adapters.blob import delete_blob, download_blob, upload_blob
 from app.adapters.db import get_db_session
 from app.api.deps import get_current_user, require_manager
+from app.api.upload_limits import MAX_SINGLE_UPLOAD_BYTES, read_upload_bounded
 from app.config import Settings, get_settings
 from app.models import Report, Template, User
 from app.services.docx_outline import TemplateParseError
@@ -358,7 +359,12 @@ async def upload_template(
     ai_client: Annotated[AIClient, Depends(get_ai_client_dependency)],
     file: UploadFile = File(...),
 ) -> TemplateDraftResponse:
-    docx_bytes = await file.read()
+    docx_bytes = await read_upload_bounded(file, MAX_SINGLE_UPLOAD_BYTES)
+    if len(docx_bytes) > MAX_SINGLE_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Template file exceeds the 10 MB size limit.",
+        )
     file_name = (file.filename or "template.docx").strip() or "template.docx"
 
     active_template = await db.scalar(select(Template).where(Template.status == "active"))
@@ -789,7 +795,12 @@ async def reactivate_template(
         )
         await db.flush()
         target.status = "active"
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            await _raise_active_version_conflict(db)
+            raise AssertionError("unreachable") from exc
         await db.refresh(target)
 
     report_count = await db.scalar(

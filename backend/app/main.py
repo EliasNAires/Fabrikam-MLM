@@ -16,6 +16,7 @@ from app.api.candidates import (
 from app.api.health import router as health_router
 from app.api.positions import router as positions_router
 from app.api.templates import router as templates_router
+from app.api.upload_limits import ContentLengthLimitMiddleware
 from app.config import get_settings
 from app.observability import (
     RequestLoggingMiddleware,
@@ -46,6 +47,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(ContentLengthLimitMiddleware)
 app.add_middleware(RequestLoggingMiddleware)
 
 app.include_router(health_router)

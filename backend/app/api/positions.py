@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -166,11 +166,52 @@ def _to_candidate_rows(candidates: list[Candidate]) -> list[CandidateRowResponse
     return rows
 
 
-def _position_summary_options() -> tuple[Any, ...]:
-    return (
-        selectinload(Position.creator),
-        selectinload(Position.candidates).selectinload(Candidate.report),
+async def _fetch_position_summaries(
+    db: AsyncSession,
+    *,
+    position_id: uuid.UUID | None = None,
+) -> list[PositionSummaryResponse]:
+    stmt = (
+        select(
+            Position.id,
+            Position.job_title,
+            Position.hiring_company,
+            Position.created_at,
+            User.name.label("created_by_name"),
+            func.count(Candidate.id).label("candidate_count"),
+            func.coalesce(
+                func.sum(case((Report.status == "ready", 1), else_=0)),
+                0,
+            ).label("ready_count"),
+        )
+        .join(User, User.id == Position.created_by)
+        .outerjoin(Candidate, Candidate.position_id == Position.id)
+        .outerjoin(Report, Report.candidate_id == Candidate.id)
+        .group_by(
+            Position.id,
+            Position.job_title,
+            Position.hiring_company,
+            Position.created_at,
+            User.name,
+        )
+        .order_by(Position.created_at.desc())
     )
+    if position_id is not None:
+        stmt = stmt.where(Position.id == position_id)
+
+    rows = (await db.execute(stmt)).all()
+    return [
+        PositionSummaryResponse(
+            id=row.id,
+            job_title=row.job_title,
+            hiring_company=row.hiring_company,
+            created_at=row.created_at,
+            created_by_name=row.created_by_name,
+            candidate_count=int(row.candidate_count or 0),
+            ready_count=int(row.ready_count or 0),
+        )
+        for row in rows
+    ]
 
 
 @router.get("", response_model=list[PositionSummaryResponse])
@@ -178,13 +219,7 @@ async def list_positions(
     _user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> list[PositionSummaryResponse]:
-    stmt = (
-        select(Position)
-        .options(*_position_summary_options())
-        .order_by(Position.created_at.desc())
-    )
-    positions = list((await db.scalars(stmt)).all())
-    return [_to_summary(p) for p in positions]
+    return await _fetch_position_summaries(db)
 
 
 @router.post("", response_model=PositionSummaryResponse, status_code=status.HTTP_201_CREATED)
@@ -253,8 +288,7 @@ async def update_position(
     _user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> PositionSummaryResponse:
-    stmt = select(Position).where(Position.id == position_id).options(*_position_summary_options())
-    position = await db.scalar(stmt)
+    position = await db.get(Position, position_id)
     if position is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Position not found.")
 
@@ -264,7 +298,10 @@ async def update_position(
         position.hiring_company = payload.hiring_company
 
     await db.commit()
-    return _to_summary(position)
+    summaries = await _fetch_position_summaries(db, position_id=position_id)
+    if not summaries:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Position not found.")
+    return summaries[0]
 
 
 @router.delete("/{position_id}", status_code=status.HTTP_204_NO_CONTENT)

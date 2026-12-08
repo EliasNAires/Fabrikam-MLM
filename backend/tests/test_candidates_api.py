@@ -476,17 +476,57 @@ async def test_skip_validation_override_and_batch_size_cap(
     assert detail["candidate_count"] == 1
 
 
-async def test_regeneration_concurrent_guard_cv_replace_delete_and_dedup_zip(
+async def _upload_candidates(
     api_client: httpx.AsyncClient,
+    pipeline_env: dict[str, Any],
+    items: list[tuple[str, str, bytes]],
+) -> dict[str, dict[str, Any]]:
+    """Upload synthetic PDFs, wait for the pipeline, and return candidates by full_name."""
+    pos_id = pipeline_env["position"].id
+    pipeline: CvPipeline = pipeline_env["pipeline"]
+    resp = await api_client.post(
+        f"/api/positions/{pos_id}/candidates/upload",
+        files=[("files", (fname, pdf, "application/pdf")) for _, fname, pdf in items],
+        data={"client_ids": [cid for cid, _, _ in items]},
+    )
+    assert resp.status_code == 202
+    await pipeline.wait_idle()
+    detail = (await api_client.get(f"/api/positions/{pos_id}")).json()
+    return {c["full_name"]: c for c in detail["candidates"]}
+
+
+async def _activate_v2_template(
     db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> Template:
+    v2_bytes, v2_schema = _make_template_docx_and_schema("v2")
+    v2_id = uuid.uuid4()
+    v2_path = f"templates/{v2_id}.docx"
+    pipeline_env["blobs"][v2_path] = v2_bytes
+    pipeline_env["template"].status = "archived"
+    await db_session.flush()
+    v2_tpl = Template(
+        id=v2_id,
+        uploaded_by=pipeline_env["users"][MANAGER_EMAIL].id,
+        version_number=2,
+        status="active",
+        file_name="fabrikam_v2.docx",
+        schema=v2_schema,
+        docx_file_path=v2_path,
+    )
+    db_session.add(v2_tpl)
+    await db_session.commit()
+    return v2_tpl
+
+
+async def test_duplicate_candidate_names_populate_duplicate_of_and_deduplicate_zip(
+    api_client: httpx.AsyncClient,
     pipeline_env: dict[str, Any],
 ) -> None:
     await _login(api_client, CONSULTANT_EMAIL)
     pos_id = pipeline_env["position"].id
     pipeline: CvPipeline = pipeline_env["pipeline"]
-    blobs: dict[str, bytes] = pipeline_env["blobs"]
 
-    # Upload two candidates with identical full_name to test deduplicated .zip + duplicate_of[]
     cv_bytes = _make_pdf(
         "Henrik Dahl\n"
         "Chief Operating Officer at Nordic Energy\n"
@@ -507,44 +547,52 @@ async def test_regeneration_concurrent_guard_cv_replace_delete_and_dedup_zip(
 
     detail = (await api_client.get(f"/api/positions/{pos_id}")).json()
     assert len(detail["candidates"]) == 2
-    cand_a_id = detail["candidates"][0]["id"]
-    cand_b_id = detail["candidates"][1]["id"]
     assert detail["candidates"][0]["duplicate_of"] == [
         f"Henrik Dahl (Chief Operating Officer · Nordic Energy · prepared by {CONSULTANT_EMAIL})"
     ]
 
-    # Batch .zip deduplicates identical names cleanly
     zip_resp = await api_client.get(f"/api/positions/{pos_id}/reports.zip")
     assert zip_resp.status_code == 200
     with zipfile.ZipFile(BytesIO(zip_resp.content)) as zf:
         assert sorted(zf.namelist()) == ["Henrik_Dahl.docx", "Henrik_Dahl_2.docx"]
 
-    # Activate a v2 template so regeneration upgrades to v2
-    v2_bytes, v2_schema = _make_template_docx_and_schema("v2")
-    v2_id = uuid.uuid4()
-    v2_path = f"templates/{v2_id}.docx"
-    blobs[v2_path] = v2_bytes
-    old_tpl = pipeline_env["template"]
-    old_tpl.status = "archived"
-    await db_session.flush()
-    v2_tpl = Template(
-        id=v2_id,
-        uploaded_by=pipeline_env["users"][MANAGER_EMAIL].id,
-        version_number=2,
-        status="active",
-        file_name="fabrikam_v2.docx",
-        schema=v2_schema,
-        docx_file_path=v2_path,
-    )
-    db_session.add(v2_tpl)
-    await db_session.commit()
 
-    # Concurrent regen guard: extracting -> 409 on single, skipped in bulk
+async def test_regeneration_enforces_409_busy_guard_and_upgrades_ready_reports_to_active_template(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+    pipeline: CvPipeline = pipeline_env["pipeline"]
+
+    cv_a = _make_pdf(
+        "Henrik Dahl\n"
+        "Chief Operating Officer at Nordic Energy\n"
+        "Email: henrik@example.test\n"
+        "Mobile: +46 70 222 3344\n"
+        "Experience: Executive leadership across European industrial groups."
+    )
+    cv_b = _make_pdf(
+        "Maya Soren\n"
+        "VP Finance at Boreal Group\n"
+        "Email: maya@example.test\n"
+        "Mobile: +46 70 222 5566\n"
+        "Experience: Led corporate finance across Nordic listed groups."
+    )
+    by_name = await _upload_candidates(
+        api_client,
+        pipeline_env,
+        [("h1", "henrik.pdf", cv_a), ("m1", "maya.pdf", cv_b)],
+    )
+    cand_a_id = by_name["Henrik Dahl"]["id"]
+    cand_b_id = by_name["Maya Soren"]["id"]
+
+    await _activate_v2_template(db_session, pipeline_env)
+
     cand_a_obj = await db_session.get(Candidate, uuid.UUID(cand_a_id))
-    assert cand_a_obj is not None
-    report_a = await db_session.get(Report, cand_a_obj.report.id)
-    assert report_a is not None
-    report_a.status = "extracting"
+    assert cand_a_obj is not None and cand_a_obj.report is not None
+    cand_a_obj.report.status = "extracting"
     await db_session.commit()
 
     conflict_resp = await api_client.post(
@@ -552,10 +600,10 @@ async def test_regeneration_concurrent_guard_cv_replace_delete_and_dedup_zip(
     )
     assert conflict_resp.status_code == 409
 
-    # Bulk regenerate skips busy cand_a and regenerates ready cand_b to v2
     bulk_resp = await api_client.post(f"/api/positions/{pos_id}/regenerate", json={})
     assert bulk_resp.status_code == 202
     assert bulk_resp.json()["queued_ids"] == [cand_b_id]
+    assert bulk_resp.json()["skipped_ids"] == [cand_a_id]
     await pipeline.wait_idle()
 
     detail_after_bulk = (await api_client.get(f"/api/positions/{pos_id}")).json()
@@ -565,9 +613,28 @@ async def test_regeneration_concurrent_guard_cv_replace_delete_and_dedup_zip(
     doc_b_text = "\n".join(p.text for p in Document(BytesIO(dl_b.content)).paragraphs)
     assert "Template Marker: v2" in doc_b_text
 
-    # Restore cand_a to ready and replace its CV (full replacement, D6)
-    report_a.status = "ready"
-    await db_session.commit()
+
+async def test_replace_cv_updates_candidate_name_and_regenerates_with_active_template(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+    pipeline: CvPipeline = pipeline_env["pipeline"]
+
+    orig_cv = _make_pdf(
+        "Henrik Dahl\n"
+        "Chief Operating Officer at Nordic Energy\n"
+        "Email: henrik@example.test\n"
+        "Mobile: +46 70 222 3344\n"
+        "Experience: Executive leadership across European industrial groups."
+    )
+    by_name = await _upload_candidates(api_client, pipeline_env, [("h1", "henrik.pdf", orig_cv)])
+    cand_id = by_name["Henrik Dahl"]["id"]
+
+    await _activate_v2_template(db_session, pipeline_env)
+
     newer_pdf = _make_pdf(
         "Henrik Dahl-Svensson\n"
         "Chief Executive Officer at Aurora Grid\n"
@@ -576,7 +643,7 @@ async def test_regeneration_concurrent_guard_cv_replace_delete_and_dedup_zip(
         "Experience: Appointed CEO in 2026 leading 1,200 staff across Europe."
     )
     replace_resp = await api_client.post(
-        f"/api/positions/{pos_id}/candidates/{cand_a_id}/cv",
+        f"/api/positions/{pos_id}/candidates/{cand_id}/cv",
         files={"file": ("henrik_2026.pdf", newer_pdf, "application/pdf")},
     )
     assert replace_resp.status_code == 202
@@ -584,21 +651,38 @@ async def test_regeneration_concurrent_guard_cv_replace_delete_and_dedup_zip(
 
     detail_after_replace = (await api_client.get(f"/api/positions/{pos_id}")).json()
     by_id = {c["id"]: c for c in detail_after_replace["candidates"]}
-    assert by_id[cand_a_id]["full_name"] == "Henrik Dahl-Svensson"
-    assert by_id[cand_a_id]["template_version"] == 2
+    assert by_id[cand_id]["full_name"] == "Henrik Dahl-Svensson"
+    assert by_id[cand_id]["template_version"] == 2
 
-    # Consultant cannot delete candidate (403); Manager deletes candidate + blobs (204)
+
+async def test_delete_candidate_is_manager_only_and_removes_blobs(
+    api_client: httpx.AsyncClient,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+
+    cv_bytes = _make_pdf(
+        "Henrik Dahl\n"
+        "Chief Operating Officer at Nordic Energy\n"
+        "Email: henrik@example.test\n"
+        "Mobile: +46 70 222 3344\n"
+        "Experience: Executive leadership across European industrial groups."
+    )
+    by_name = await _upload_candidates(api_client, pipeline_env, [("h1", "henrik.pdf", cv_bytes)])
+    cand_id = by_name["Henrik Dahl"]["id"]
+
     assert (
-        await api_client.delete(f"/api/positions/{pos_id}/candidates/{cand_a_id}")
+        await api_client.delete(f"/api/positions/{pos_id}/candidates/{cand_id}")
     ).status_code == 403
 
     await _login(api_client, MANAGER_EMAIL)
-    del_resp = await api_client.delete(f"/api/positions/{pos_id}/candidates/{cand_a_id}")
+    del_resp = await api_client.delete(f"/api/positions/{pos_id}/candidates/{cand_id}")
     assert del_resp.status_code == 204
     assert len(pipeline_env["deleted_blobs"]) >= 2
 
     final_detail = (await api_client.get(f"/api/positions/{pos_id}")).json()
-    assert len(final_detail["candidates"]) == 1
+    assert final_detail["candidates"] == []
 
 
 async def test_sse_stream_emits_connected_comment_and_ping_heartbeats(
@@ -841,17 +925,11 @@ async def test_downloads_handle_non_latin1_headers_ready_filtering_and_missing_b
     assert (await api_client.get(f"/api/positions/{pos.id}/reports.zip")).status_code == 404
 
 
-async def test_subset_bulk_regen_refreshes_prepared_by_cv_replace_errors_and_position_scoping(
+async def test_candidate_endpoints_enforce_position_scoping_404(
     api_client: httpx.AsyncClient,
-    db_session: AsyncSessionAdapter,
     pipeline_env: dict[str, Any],
 ) -> None:
     await _login(api_client, CONSULTANT_EMAIL)
-    pos_id = pipeline_env["position"].id
-    pipeline: CvPipeline = pipeline_env["pipeline"]
-    blobs: dict[str, bytes] = pipeline_env["blobs"]
-
-    # Create two candidates as Clara
     cv_a = _make_pdf(
         "Nora Lind\n"
         "Chief Technology Officer at Fjord Grid\n"
@@ -859,30 +937,9 @@ async def test_subset_bulk_regen_refreshes_prepared_by_cv_replace_errors_and_pos
         "Mobile: +46 70 111 0001\n"
         "Experience: Led engineering across Nordic energy infrastructure for 11 years."
     )
-    cv_b = _make_pdf(
-        "Erik Holm\n"
-        "VP Operations at North Sea Logistics\n"
-        "Email: erik@example.test\n"
-        "Mobile: +46 70 111 0002\n"
-        "Experience: Directed port operations and supply chain transformation for 13 years."
-    )
-    upload = await api_client.post(
-        f"/api/positions/{pos_id}/candidates/upload",
-        files=[
-            ("files", ("nora.pdf", cv_a, "application/pdf")),
-            ("files", ("erik.pdf", cv_b, "application/pdf")),
-        ],
-        data={"client_ids": ["n1", "e1"]},
-    )
-    assert upload.status_code == 202
-    await pipeline.wait_idle()
-
-    detail = (await api_client.get(f"/api/positions/{pos_id}")).json()
-    by_name = {c["full_name"]: c for c in detail["candidates"]}
+    by_name = await _upload_candidates(api_client, pipeline_env, [("n1", "nora.pdf", cv_a)])
     nora_id = by_name["Nora Lind"]["id"]
-    erik_id = by_name["Erik Holm"]["id"]
 
-    # Cross-position isolation: another position_id returns 404 across candidate actions
     wrong_pos_id = uuid.uuid4()
     assert (
         await api_client.get(f"/api/positions/{wrong_pos_id}/candidates/{nora_id}/report")
@@ -897,7 +954,37 @@ async def test_subset_bulk_regen_refreshes_prepared_by_cv_replace_errors_and_pos
         )
     ).status_code == 404
 
-    # Second consultant runs explicit candidate_ids subset bulk regen -> only Nora refreshes
+
+async def test_subset_bulk_regen_refreshes_only_selected_candidates_and_prepared_by_email(
+    api_client: httpx.AsyncClient,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+    pipeline: CvPipeline = pipeline_env["pipeline"]
+
+    cv_a = _make_pdf(
+        "Nora Lind\n"
+        "Chief Technology Officer at Fjord Grid\n"
+        "Email: nora@example.test\n"
+        "Mobile: +46 70 111 0001\n"
+        "Experience: Led engineering across Nordic energy infrastructure for 11 years."
+    )
+    cv_b = _make_pdf(
+        "Erik Holm\n"
+        "VP Operations at North Sea Logistics\n"
+        "Email: erik@example.test\n"
+        "Mobile: +46 70 111 0002\n"
+        "Experience: Directed port operations and supply chain transformation for 13 years."
+    )
+    by_name = await _upload_candidates(
+        api_client,
+        pipeline_env,
+        [("n1", "nora.pdf", cv_a), ("e1", "erik.pdf", cv_b)],
+    )
+    nora_id = by_name["Nora Lind"]["id"]
+    erik_id = by_name["Erik Holm"]["id"]
+
     await _login(api_client, SECOND_CONSULTANT_EMAIL)
     bulk = await api_client.post(
         f"/api/positions/{pos_id}/regenerate",
@@ -918,7 +1005,25 @@ async def test_subset_bulk_regen_refreshes_prepared_by_cv_replace_errors_and_pos
     )
     assert SECOND_CONSULTANT_EMAIL in "\n".join(p.text for p in nora_doc.paragraphs)
 
-    # CV replacement rejects invalid PDF (400) and busy report (409)
+
+async def test_replace_cv_rejects_invalid_pdf_400_and_busy_report_409(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+
+    cv_a = _make_pdf(
+        "Nora Lind\n"
+        "Chief Technology Officer at Fjord Grid\n"
+        "Email: nora@example.test\n"
+        "Mobile: +46 70 111 0001\n"
+        "Experience: Led engineering across Nordic energy infrastructure for 11 years."
+    )
+    by_name = await _upload_candidates(api_client, pipeline_env, [("n1", "nora.pdf", cv_a)])
+    nora_id = by_name["Nora Lind"]["id"]
+
     bad_cv = await api_client.post(
         f"/api/positions/{pos_id}/candidates/{nora_id}/cv",
         files={"file": ("broken.pdf", b"not-a-pdf", "application/pdf")},
@@ -927,9 +1032,6 @@ async def test_subset_bulk_regen_refreshes_prepared_by_cv_replace_errors_and_pos
 
     nora_obj = await db_session.get(Candidate, uuid.UUID(nora_id))
     assert nora_obj is not None and nora_obj.report is not None
-    nora_orig_cv = nora_obj.cv_file_path
-    nora_orig_docx = nora_obj.report.docx_file_path
-    nora_orig_docx_bytes = blobs[nora_orig_docx]
     nora_obj.report.status = "extracting"
     await db_session.commit()
 
@@ -939,9 +1041,32 @@ async def test_subset_bulk_regen_refreshes_prepared_by_cv_replace_errors_and_pos
     )
     assert busy_cv.status_code == 409
 
-    # Failed CV replacement preserves prior CV & .docx blobs intact
-    nora_obj.report.status = "ready"
-    await db_session.commit()
+
+async def test_failed_replace_cv_preserves_original_cv_and_report_blobs(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+    pipeline: CvPipeline = pipeline_env["pipeline"]
+    blobs: dict[str, bytes] = pipeline_env["blobs"]
+
+    cv_a = _make_pdf(
+        "Nora Lind\n"
+        "Chief Technology Officer at Fjord Grid\n"
+        "Email: nora@example.test\n"
+        "Mobile: +46 70 111 0001\n"
+        "Experience: Led engineering across Nordic energy infrastructure for 11 years."
+    )
+    by_name = await _upload_candidates(api_client, pipeline_env, [("n1", "nora.pdf", cv_a)])
+    nora_id = by_name["Nora Lind"]["id"]
+
+    nora_obj = await db_session.get(Candidate, uuid.UUID(nora_id))
+    assert nora_obj is not None and nora_obj.report is not None
+    nora_orig_cv = nora_obj.cv_file_path
+    nora_orig_docx = nora_obj.report.docx_file_path
+    nora_orig_docx_bytes = blobs[nora_orig_docx]
 
     async def _failing_ai(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("AI outage during CV replace")
@@ -963,10 +1088,39 @@ async def test_subset_bulk_regen_refreshes_prepared_by_cv_replace_errors_and_pos
     assert nora_orig_cv in blobs
     assert blobs[nora_orig_docx] == nora_orig_docx_bytes
 
-    # Manager deleting Nora returns 404 on wrong position, deletes only Nora on right position
+
+async def test_manager_delete_candidate_scopes_to_position_and_preserves_siblings(
+    api_client: httpx.AsyncClient,
+    pipeline_env: dict[str, Any],
+) -> None:
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+
+    cv_a = _make_pdf(
+        "Nora Lind\n"
+        "Chief Technology Officer at Fjord Grid\n"
+        "Email: nora@example.test\n"
+        "Mobile: +46 70 111 0001\n"
+        "Experience: Led engineering across Nordic energy infrastructure for 11 years."
+    )
+    cv_b = _make_pdf(
+        "Erik Holm\n"
+        "VP Operations at North Sea Logistics\n"
+        "Email: erik@example.test\n"
+        "Mobile: +46 70 111 0002\n"
+        "Experience: Directed port operations and supply chain transformation for 13 years."
+    )
+    by_name = await _upload_candidates(
+        api_client,
+        pipeline_env,
+        [("n1", "nora.pdf", cv_a), ("e1", "erik.pdf", cv_b)],
+    )
+    nora_id = by_name["Nora Lind"]["id"]
+    erik_id = by_name["Erik Holm"]["id"]
+
     await _login(api_client, MANAGER_EMAIL)
     assert (
-        await api_client.delete(f"/api/positions/{wrong_pos_id}/candidates/{nora_id}")
+        await api_client.delete(f"/api/positions/{uuid.uuid4()}/candidates/{nora_id}")
     ).status_code == 404
     assert (
         await api_client.delete(f"/api/positions/{pos_id}/candidates/{nora_id}")
@@ -1267,6 +1421,110 @@ async def test_subset_zip_export_filters_candidates_scopes_position_and_requires
         params=[("candidate_ids", str(c_other.id)), ("candidate_ids", str(c_busy.id))],
     )
     assert empty_subset.status_code == 404
+
+
+async def test_bulk_regenerate_uses_single_bulk_update_without_post_claim_refreshes(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    pipeline_env: dict[str, Any],
+) -> None:
+    from sqlalchemy import event as sa_event
+
+    await _login(api_client, CONSULTANT_EMAIL)
+    pos_id = pipeline_env["position"].id
+    tpl_id = pipeline_env["template"].id
+    user_id = pipeline_env["users"][CONSULTANT_EMAIL].id
+
+    ready_ids: list[uuid.UUID] = []
+    for idx in range(2):
+        cid = uuid.uuid4()
+        cv_path = f"positions/{pos_id}/cvs/{cid}/cv.pdf"
+        docx_path = f"positions/{pos_id}/reports/{cid}/report.docx"
+        pipeline_env["blobs"][cv_path] = _make_pdf(
+            f"Candidate Ready {idx}\nEmail: ready{idx}@example.com\nExperience: CFO"
+        )
+        pipeline_env["blobs"][docx_path] = b"PK\x03\x04old"
+        db_session.add(
+            Candidate(
+                id=cid,
+                position_id=pos_id,
+                full_name=f"Ready Candidate {idx}",
+                cv_file_path=cv_path,
+            )
+        )
+        db_session.add(
+            Report(
+                candidate_id=cid,
+                template_id=tpl_id,
+                generated_by=user_id,
+                status="ready",
+                extracted_data={"full_name": f"Ready Candidate {idx}"},
+                blank_fields=[],
+                docx_file_path=docx_path,
+            )
+        )
+        ready_ids.append(cid)
+
+    busy_id = uuid.uuid4()
+    db_session.add(
+        Candidate(
+            id=busy_id,
+            position_id=pos_id,
+            full_name="Busy Candidate",
+            cv_file_path=f"positions/{pos_id}/cvs/{busy_id}/cv.pdf",
+        )
+    )
+    db_session.add(
+        Report(
+            candidate_id=busy_id,
+            template_id=tpl_id,
+            generated_by=user_id,
+            status="extracting",
+            extracted_data={"full_name": "Busy Candidate"},
+            blank_fields=[],
+            docx_file_path=f"positions/{pos_id}/reports/{busy_id}/report.docx",
+        )
+    )
+    await db_session.commit()
+
+    executed_sql: list[str] = []
+    engine = db_session._session.bind
+    assert engine is not None
+
+    def _capture_sql(
+        _conn: Any, _cursor: Any, statement: str, *_args: Any
+    ) -> None:
+        executed_sql.append(statement)
+
+    enqueued: list[Any] = []
+    orig_enqueue = pipeline_env["pipeline"].enqueue
+    pipeline_env["pipeline"].enqueue = enqueued.append  # type: ignore[method-assign]
+    sa_event.listen(engine, "before_cursor_execute", _capture_sql)
+    try:
+        res = await api_client.post(f"/api/positions/{pos_id}/regenerate")
+    finally:
+        sa_event.remove(engine, "before_cursor_execute", _capture_sql)
+        pipeline_env["pipeline"].enqueue = orig_enqueue  # type: ignore[method-assign]
+
+    assert res.status_code == 202
+    body = res.json()
+    assert set(body["queued_ids"]) == {str(cid) for cid in ready_ids}
+    assert body["skipped_ids"] == [str(busy_id)]
+    assert len(enqueued) == 2
+
+    update_report_stmts = [
+        sql for sql in executed_sql if sql.lstrip().upper().startswith("UPDATE REPORTS")
+    ]
+    assert len(update_report_stmts) == 1
+    assert "RETURNING" in update_report_stmts[0].upper()
+
+    refresh_stmts = [
+        sql
+        for sql in executed_sql
+        if "FROM REPORTS" in sql.upper() and "REPORTS.ID =" in sql.upper()
+    ]
+    assert refresh_stmts == []
+
 
 
 

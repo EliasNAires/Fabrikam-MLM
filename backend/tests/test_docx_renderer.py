@@ -993,3 +993,153 @@ def test_renderer_ignores_dismissed_fields_and_dismissed_instructions() -> None:
         "Date:\t08/12/2026",
     ]
     assert rendered.blank_fields == ()
+
+
+def test_renderer_logs_structured_non_pii_warnings_for_missing_anchors_and_inline_placeholders(
+    caplog: Any,
+) -> None:
+    import logging
+
+    doc = Document()
+    doc.add_paragraph("Prepared for Fabrikam")
+
+    schema: dict[str, Any] = {
+        "date_format": "D MMMM YYYY",
+        "cover_metadata": [
+            {
+                "kind": "candidate_name",
+                "label": "Candidate Name",
+                "anchor": "p99",
+                "fill_pattern": "whole_line",
+                "placeholder": None,
+            }
+        ],
+        "fields": [
+            {
+                "key": "email",
+                "label": "Email",
+                "kind": "single",
+                "section": "Personal Details",
+                "targets": [
+                    {
+                        "anchor": "p88",
+                        "fill_pattern": "label_value",
+                        "placeholder": None,
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": "contact",
+                "missing_policy": "leave_blank",
+            },
+            {
+                "key": "summary",
+                "label": "Summary",
+                "kind": "single",
+                "section": "Overview",
+                "targets": [
+                    {
+                        "anchor": "p0",
+                        "fill_pattern": "inline",
+                        "placeholder": "[MISSING_TAG]",
+                    }
+                ],
+                "extra_example_anchors": [],
+                "lock": None,
+                "missing_policy": "leave_blank",
+            },
+        ],
+        "instructions": [],
+    }
+
+    with caplog.at_level(logging.WARNING, logger="app.services.docx_renderer"):
+        render_candidate_report(
+            template_docx_bytes=_save_doc(doc),
+            template_schema=schema,
+            extracted_data={
+                "full_name": "Secret Candidate Name",
+                "fields": {
+                    "email": "secret@candidate.example",
+                    "summary": "Confidential executive bio",
+                },
+            },
+            job_title="CFO",
+            hiring_company="Halden",
+            prepared_by_email="mgr@fabrikam.example",
+            generated_at=datetime(2026, 12, 8, 10, 0, tzinfo=UTC),
+            template_id="tpl-123",
+        )
+
+    records = [r for r in caplog.records if r.name == "app.services.docx_renderer"]
+    assert len(records) == 3
+
+    fields_by_anchor = {getattr(r, "fields", {}).get("anchor_id"): r for r in records}
+    assert set(fields_by_anchor) == {"p99", "p88", "p0"}
+    assert fields_by_anchor["p99"].fields["event"] == "docx_missing_anchor"
+    assert fields_by_anchor["p99"].fields["template_id"] == "tpl-123"
+    assert fields_by_anchor["p99"].fields["field_key"] == "cover:candidate_name"
+
+    assert fields_by_anchor["p88"].fields["event"] == "docx_missing_anchor"
+    assert fields_by_anchor["p88"].fields["template_id"] == "tpl-123"
+    assert fields_by_anchor["p88"].fields["field_key"] == "email"
+
+    assert fields_by_anchor["p0"].fields["event"] == "docx_inline_placeholder_missing"
+    assert fields_by_anchor["p0"].fields["template_id"] == "tpl-123"
+    assert fields_by_anchor["p0"].fields["field_key"] == "summary"
+
+    all_log_text = "\n".join(r.getMessage() for r in records)
+    assert "Secret Candidate Name" not in all_log_text
+    assert "secret@candidate.example" not in all_log_text
+    assert "Confidential executive bio" not in all_log_text
+
+
+def test_set_inline_preserves_intra_paragraph_run_styling_across_split_runs() -> None:
+    doc = Document()
+    p = doc.add_paragraph()
+    r0 = p.add_run("Confidential for ")
+    r0.bold = True
+    r1 = p.add_run("[Client ")
+    r1.bold = False
+    r1.italic = True
+    r2 = p.add_run("Name]")
+    r2.bold = False
+    r2.italic = True
+    r3 = p.add_run(" — Internal")
+    r3.bold = False
+    r3.underline = True
+
+    schema: dict[str, Any] = {
+        "date_format": "D MMMM YYYY",
+        "cover_metadata": [
+            {
+                "kind": "hiring_company",
+                "label": "Hiring Company",
+                "anchor": "p0",
+                "fill_pattern": "inline",
+                "placeholder": "[Client Name]",
+            }
+        ],
+        "fields": [],
+        "instructions": [],
+    }
+
+    rendered = render_candidate_report(
+        template_docx_bytes=_save_doc(doc),
+        template_schema=schema,
+        extracted_data={"full_name": "Nora Lind", "fields": {}},
+        job_title="CFO",
+        hiring_company="Halden Maritime",
+        prepared_by_email="mgr@fabrikam.example",
+        generated_at=datetime(2026, 12, 8, 10, 0, tzinfo=UTC),
+    )
+
+    out_doc = Document(BytesIO(rendered.docx_bytes))
+    out_p = out_doc.paragraphs[0]
+    assert out_p.text == "Confidential for Halden Maritime — Internal"
+
+    non_empty_runs = [r for r in out_p.runs if r.text]
+    assert [(r.text, r.bold, r.italic, r.underline) for r in non_empty_runs] == [
+        ("Confidential for ", True, None, None),
+        ("Halden Maritime", False, True, None),
+        (" — Internal", False, None, True),
+    ]
+

@@ -532,3 +532,288 @@ async def test_upload_buffers_queued_state_immediately_and_overwrites_stale_retr
         {"type": "job", "client_id": "cid-new", "job": {"kind": "queued"}},
         {"type": "sync"},
     ]
+
+
+async def test_rebuild_aborts_before_extraction_when_candidate_deleted_mid_flight(
+    db_session: AsyncSessionAdapter,
+    seeded_users: dict[str, User],
+) -> None:
+    from app.adapters.ai import MockAIClient
+    from app.services.cv_pipeline import CvPipeline, RegenerateJob
+    from app.services.token_bucket import SlidingWindowTokenBucket
+
+    consultant = seeded_users[CONSULTANT_EMAIL]
+    position = Position(
+        created_by=consultant.id,
+        job_title="Chief Operating Officer",
+        hiring_company="Fabrikam",
+    )
+    template = Template(
+        uploaded_by=consultant.id,
+        version_number=1,
+        status="active",
+        file_name="template_v1.docx",
+        docx_file_path="templates/v1/template.docx",
+        schema={"fields": [], "cover_metadata": [], "instructions": []},
+    )
+    db_session.add_all([position, template])
+    await db_session.flush()
+
+    candidate = Candidate(
+        position_id=position.id,
+        full_name="Deleted Midflight",
+        cv_file_path=f"positions/{position.id}/cvs/c1.pdf",
+    )
+    db_session.add(candidate)
+    await db_session.flush()
+    report = Report(
+        candidate_id=candidate.id,
+        template_id=template.id,
+        generated_by=consultant.id,
+        status="queued",
+        extracted_data={},
+        blank_fields=[],
+        docx_file_path=f"positions/{position.id}/reports/c1.docx",
+    )
+    db_session.add(report)
+    await db_session.commit()
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Deleted Midflight CV\nEmail: test@example.com")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    ai_calls = 0
+
+    class _CountingAI(MockAIClient):
+        async def generate_structured(self, *args: Any, **kwargs: Any) -> Any:
+            nonlocal ai_calls
+            ai_calls += 1
+            return await super().generate_structured(*args, **kwargs)
+
+    class _SessionCtx:
+        async def __aenter__(self) -> AsyncSessionAdapter:
+            return db_session
+
+        async def __aexit__(self, *_args: Any) -> None:
+            return None
+
+    async def _download(path: str) -> bytes:
+        if path == candidate.cv_file_path:
+            # Simulate Manager deleting the candidate right after the worker starts downloading.
+            row = await db_session.get(Candidate, candidate.id)
+            if row is not None:
+                await db_session.delete(row)
+                await db_session.commit()
+            return pdf_bytes
+        return b"PK\x03\x04template"
+
+    async def _noop(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    hub = PositionEventHub()
+    pipeline = CvPipeline(
+        session_factory=lambda: _SessionCtx(),
+        ai_client=_CountingAI(),
+        blob_ops=BlobOps(
+            upload=_noop,
+            download=_download,
+            delete=_noop,
+            delete_prefix=_noop,
+        ),
+        token_bucket=SlidingWindowTokenBucket(tpm_limit=10_000),
+        event_hub=hub,
+        worker_count=1,
+    )
+    await pipeline.start()
+    try:
+        async with hub.subscribe(position.id, consultant.id) as queue:
+            pipeline.enqueue(
+                RegenerateJob(
+                    job_id="job-abort-1",
+                    position_id=position.id,
+                    candidate_id=candidate.id,
+                    template_id=template.id,
+                    requested_by_user_id=consultant.id,
+                    requested_by_email=consultant.email,
+                )
+            )
+            await pipeline.wait_idle()
+            events = [queue.get_nowait() for _ in range(queue.qsize())]
+    finally:
+        await pipeline.stop()
+
+    assert ai_calls == 0
+    assert events == []
+
+
+async def test_pipeline_queue_enforces_maxsize_and_returns_503_when_full(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    seeded_users: dict[str, User],
+) -> None:
+    from app.adapters.ai import MockAIClient
+    from app.services.cv_pipeline import DEFAULT_MAX_QUEUE_SIZE, CvPipeline, RegenerateJob
+    from app.services.token_bucket import SlidingWindowTokenBucket
+
+    consultant = seeded_users[CONSULTANT_EMAIL]
+    position = Position(
+        created_by=consultant.id,
+        job_title="VP Product",
+        hiring_company="Fabrikam",
+    )
+    template = Template(
+        uploaded_by=consultant.id,
+        version_number=1,
+        status="active",
+        file_name="template_v1.docx",
+        docx_file_path="templates/v1/template.docx",
+        schema={"fields": [], "cover_metadata": [], "instructions": []},
+    )
+    db_session.add_all([position, template])
+    await db_session.flush()
+    candidate = Candidate(
+        position_id=position.id,
+        full_name="Queue Full Candidate",
+        cv_file_path=f"positions/{position.id}/cvs/c1.pdf",
+    )
+    db_session.add(candidate)
+    await db_session.flush()
+    report = Report(
+        candidate_id=candidate.id,
+        template_id=template.id,
+        generated_by=consultant.id,
+        status="ready",
+        extracted_data={},
+        blank_fields=[],
+        docx_file_path=f"positions/{position.id}/reports/c1.docx",
+    )
+    db_session.add(report)
+    await db_session.commit()
+
+    async def _noop(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def _noop_dl(_path: str) -> bytes:
+        return b""
+
+    hub = PositionEventHub()
+    default_pipeline = CvPipeline(
+        session_factory=lambda: None,
+        ai_client=MockAIClient(),
+        blob_ops=BlobOps(upload=_noop, download=_noop_dl, delete=_noop, delete_prefix=_noop),
+        token_bucket=SlidingWindowTokenBucket(tpm_limit=10_000),
+        event_hub=hub,
+    )
+    assert default_pipeline.max_queue_size == DEFAULT_MAX_QUEUE_SIZE
+    assert default_pipeline.max_queue_size > 0
+
+    bounded_pipeline = CvPipeline(
+        session_factory=lambda: None,
+        ai_client=MockAIClient(),
+        blob_ops=BlobOps(upload=_noop, download=_noop_dl, delete=_noop, delete_prefix=_noop),
+        token_bucket=SlidingWindowTokenBucket(tpm_limit=10_000),
+        event_hub=hub,
+        max_queue_size=1,
+    )
+    # Mark started without spawning workers so the 1-slot queue stays full deterministically.
+    bounded_pipeline._started = True
+    bounded_pipeline.enqueue(
+        RegenerateJob(
+            job_id="blocker",
+            position_id=position.id,
+            candidate_id=uuid.uuid4(),
+            template_id=template.id,
+            requested_by_user_id=consultant.id,
+            requested_by_email=consultant.email,
+        )
+    )
+
+    main_module.app.dependency_overrides[get_cv_pipeline_dependency] = lambda: bounded_pipeline
+    main_module.app.dependency_overrides[get_event_hub_dependency] = lambda: hub
+
+    login = await api_client.post(
+        "/api/auth/login",
+        json={"email": CONSULTANT_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+    )
+    assert login.status_code == 200
+
+    res = await api_client.post(
+        f"/api/positions/{position.id}/candidates/{candidate.id}/regenerate"
+    )
+    assert res.status_code == 503
+    # Candidate report status must be reverted so it is not stranded in 'queued'.
+    await db_session.refresh(report)
+    assert report.status == "ready"
+
+
+async def test_event_hub_subscriber_queue_is_bounded_and_evicts_oldest_on_overflow(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.services.events import DEFAULT_MAX_SUBSCRIBER_QUEUE_SIZE
+
+    default_hub = PositionEventHub()
+    pos_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    async with default_hub.subscribe(pos_id, user_id) as default_queue:
+        assert default_queue.maxsize == DEFAULT_MAX_SUBSCRIBER_QUEUE_SIZE
+        assert default_queue.maxsize > 0
+
+    hub = PositionEventHub(max_subscriber_queue_size=2)
+    c1, c2, c3 = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    with caplog.at_level(logging.WARNING, logger="app.services.events"):
+        async with hub.subscribe(pos_id, user_id) as queue:
+            hub.publish_report_event(position_id=pos_id, candidate_id=c1, status="queued")
+            hub.publish_report_event(position_id=pos_id, candidate_id=c2, status="extracting")
+            hub.publish_report_event(position_id=pos_id, candidate_id=c3, status="ready")
+            drained = [queue.get_nowait() for _ in range(queue.qsize())]
+
+    assert [ev["candidate_id"] for ev in drained] == [str(c2), str(c3)]
+    assert any("sse_subscriber_queue_overflow" in rec.getMessage() for rec in caplog.records)
+
+
+async def test_oversized_upload_content_length_rejected_before_buffering_body(
+    api_client: httpx.AsyncClient,
+    seeded_users: dict[str, User],
+) -> None:
+    # Single-file upload endpoints reject >11 MB Content-Length before parsing multipart body.
+    oversized_single = str(12 * 1024 * 1024)
+    tpl_res = await api_client.post(
+        "/api/templates/upload",
+        headers={"content-length": oversized_single, "content-type": "multipart/form-data"},
+        content=b"",
+    )
+    assert tpl_res.status_code == 413
+
+    replace_res = await api_client.post(
+        f"/api/positions/{uuid.uuid4()}/candidates/{uuid.uuid4()}/cv",
+        headers={"content-length": oversized_single, "content-type": "multipart/form-data"},
+        content=b"",
+    )
+    assert replace_res.status_code == 413
+
+    # Batch CV upload rejects >251 MB Content-Length before buffering.
+    oversized_batch = str(260 * 1024 * 1024)
+    batch_res = await api_client.post(
+        f"/api/positions/{uuid.uuid4()}/candidates/upload",
+        headers={"content-length": oversized_batch, "content-type": "multipart/form-data"},
+        content=b"",
+    )
+    assert batch_res.status_code == 413
+
+    # A valid-sized multi-file batch header (e.g. 20 MB for 3 PDFs) is NOT blocked by single cap.
+    login = await api_client.post(
+        "/api/auth/login",
+        json={"email": MANAGER_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+    )
+    assert login.status_code == 200
+    over_template_bytes = b"PK\x03\x04" + b"\x00" * (10 * 1024 * 1024)
+    chunked_res = await api_client.post(
+        "/api/templates/upload",
+        files={"file": ("huge.docx", over_template_bytes, "application/octet-stream")},
+    )
+    assert chunked_res.status_code == 413
+
+
+

@@ -712,3 +712,56 @@ async def test_template_file_download_edit_revisions_and_conflict_handling(
     assert c3.status_code == 201
     assert c3.json()["version_number"] == 3
 
+
+async def test_reactivate_template_maps_integrity_error_to_409(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    seeded_users: dict[str, User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    manager = seeded_users["daniel.okafor@fabrikam.example"]
+    t1 = Template(
+        uploaded_by=manager.id,
+        version_number=1,
+        status="archived",
+        file_name="v1.docx",
+        schema={"fields": [], "cover_metadata": [], "instructions": []},
+        docx_file_path="templates/v1.docx",
+    )
+    t2 = Template(
+        uploaded_by=manager.id,
+        version_number=2,
+        status="active",
+        file_name="v2.docx",
+        schema={"fields": [], "cover_metadata": [], "instructions": []},
+        docx_file_path="templates/v2.docx",
+    )
+    db_session.add_all([t1, t2])
+    await db_session.commit()
+
+    await _login(api_client, manager.email)
+
+    original_commit = db_session.commit
+    failed_once = False
+
+    async def _conflict_commit() -> None:
+        nonlocal failed_once
+        if not failed_once:
+            failed_once = True
+            raise IntegrityError(
+                "UPDATE templates SET status = 'active'",
+                {},
+                Exception("UNIQUE constraint failed: uq_templates_single_active"),
+            )
+        await original_commit()
+
+    monkeypatch.setattr(db_session, "commit", _conflict_commit)
+
+    res = await api_client.post(f"/api/templates/{t1.id}/reactivate")
+    assert res.status_code == 409
+    assert res.json()["detail"]["code"] == "active_version_changed"
+    assert res.json()["detail"]["active_version_number"] == 2
+
+

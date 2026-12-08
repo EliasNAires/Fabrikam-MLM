@@ -24,6 +24,7 @@ DOCX_CONTENT_TYPE = (
 )
 PDF_CONTENT_TYPE = "application/pdf"
 BUSY_REPORT_STATUSES = frozenset({"queued", "validating", "extracting", "generating"})
+DEFAULT_MAX_QUEUE_SIZE = 256
 MAX_FULL_NAME_LENGTH = 255
 
 
@@ -149,6 +150,7 @@ class CvPipeline:
         token_bucket: SlidingWindowTokenBucket,
         event_hub: PositionEventHub,
         worker_count: int = 3,
+        max_queue_size: int = DEFAULT_MAX_QUEUE_SIZE,
     ) -> None:
         self._session_factory = session_factory
         self._ai_client = ai_client
@@ -156,9 +158,13 @@ class CvPipeline:
         self._token_bucket = token_bucket
         self._event_hub = event_hub
         self._worker_count = max(1, worker_count)
-        self._queue: asyncio.Queue[PipelineJob] = asyncio.Queue()
+        self._queue: asyncio.Queue[PipelineJob] = asyncio.Queue(maxsize=max(1, max_queue_size))
         self._workers: list[asyncio.Task[None]] = []
         self._started = False
+
+    @property
+    def max_queue_size(self) -> int:
+        return self._queue.maxsize
 
     async def start(self) -> None:
         if self._started:
@@ -350,6 +356,7 @@ class CvPipeline:
                 hiring_company=position.hiring_company,
                 prepared_by_email=job.uploader_email,
                 generated_at=now,
+                template_id=template.id,
             )
             _log_docx_rendered(
                 position_id=job.position_id,
@@ -436,18 +443,20 @@ class CvPipeline:
         position_id: uuid.UUID,
         candidate_id: uuid.UUID,
         new_status: str,
-    ) -> None:
+    ) -> bool:
         async with self._session_factory() as db:
             stmt = select(Report).where(Report.candidate_id == candidate_id)
             report = await db.scalar(stmt)
-            if report is not None:
-                report.status = new_status
-                await db.commit()
+            if report is None:
+                return False
+            report.status = new_status
+            await db.commit()
         self._event_hub.publish_report_event(
             position_id=position_id,
             candidate_id=candidate_id,
             status=new_status,
         )
+        return True
 
     async def _run_candidate_rebuild(
         self,
@@ -474,19 +483,25 @@ class CvPipeline:
                 new_status="queued",
             )
 
-        async def emit_validating() -> None:
-            await self._set_report_status(
+        async def emit_validating() -> bool:
+            return await self._set_report_status(
                 position_id=position_id,
                 candidate_id=candidate_id,
                 new_status="validating",
             )
 
-        async def emit_extracting() -> None:
-            await self._set_report_status(
+        async def emit_extracting() -> bool:
+            return await self._set_report_status(
                 position_id=position_id,
                 candidate_id=candidate_id,
                 new_status="extracting",
             )
+
+        async def on_resume_validating() -> None:
+            await emit_validating()
+
+        async def on_resume_extracting() -> None:
+            await emit_extracting()
 
         try:
             async with self._session_factory() as db:
@@ -514,13 +529,19 @@ class CvPipeline:
             )
 
             if is_replace:
-                await emit_validating()
+                if not await emit_validating():
+                    logger.info(
+                        "cv_rebuild_aborted_deleted position_id=%s job_id=%s stage=validating",
+                        position_id,
+                        job_id,
+                    )
+                    return
                 classification = await classify_cv(
                     payload,
                     ai_client=self._ai_client,
                     token_bucket=self._token_bucket,
                     on_wait=emit_waiting,
-                    on_resume=emit_validating,
+                    on_resume=on_resume_validating,
                 )
                 _log_classification_gate(
                     position_id=position_id,
@@ -543,25 +564,39 @@ class CvPipeline:
                     )
                     return
 
-            await emit_extracting()
             position, template, template_bytes = await self._load_position_and_template(
                 position_id=position_id,
                 template_id=template_id,
             )
+            # Re-verify candidate existence right before AI extraction so deleted
+            # candidates never burn 10k TPM quota or emit a trailing failed SSE event.
+            if not await emit_extracting():
+                logger.info(
+                    "cv_rebuild_aborted_deleted position_id=%s job_id=%s stage=extracting",
+                    position_id,
+                    job_id,
+                )
+                return
             extracted = await extract_cv_fields(
                 payload,
                 template_schema=template.schema,
                 ai_client=self._ai_client,
                 token_bucket=self._token_bucket,
                 on_wait=emit_waiting,
-                on_resume=emit_extracting,
+                on_resume=on_resume_extracting,
             )
 
-            await self._set_report_status(
+            if not await self._set_report_status(
                 position_id=position_id,
                 candidate_id=candidate_id,
                 new_status="generating",
-            )
+            ):
+                logger.info(
+                    "cv_rebuild_aborted_deleted position_id=%s job_id=%s stage=generating",
+                    position_id,
+                    job_id,
+                )
+                return
             now = datetime.now(UTC)
             t_render = time.monotonic()
             rendered = await asyncio.to_thread(
@@ -573,6 +608,7 @@ class CvPipeline:
                 hiring_company=position.hiring_company,
                 prepared_by_email=requested_by_email,
                 generated_at=now,
+                template_id=template.id,
             )
             _log_docx_rendered(
                 position_id=position_id,
@@ -605,7 +641,18 @@ class CvPipeline:
                 )
                 candidate = await db.scalar(stmt)
                 if candidate is None or candidate.report is None:
-                    raise RuntimeError("Candidate deleted during report rebuild.")
+                    await self._cleanup_blobs(
+                        uploaded_paths,
+                        job_id=job_id,
+                        event_name="aborted_rebuild_blob_cleanup_failed",
+                    )
+                    uploaded_paths.clear()
+                    logger.info(
+                        "cv_rebuild_aborted_deleted position_id=%s job_id=%s stage=commit",
+                        position_id,
+                        job_id,
+                    )
+                    return
                 candidate.full_name = full_name
                 if new_cv_path is not None:
                     candidate.cv_file_path = new_cv_path

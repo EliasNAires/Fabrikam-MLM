@@ -31,6 +31,7 @@ from app.adapters.blob import (
 )
 from app.adapters.db import get_db_session, get_session_factory
 from app.api.deps import get_current_user, get_session_validator, require_manager
+from app.api.upload_limits import read_upload_bounded
 from app.config import Settings, get_settings
 from app.models import Candidate, Position, Report, Template, User
 from app.services.cv_pipeline import (
@@ -47,7 +48,12 @@ from app.services.events import (
     PositionEventHub,
     stream_position_sse,
 )
-from app.services.pdf_ingestion import MAX_BATCH_FILES, PdfIngestionError, validate_pdf_bytes
+from app.services.pdf_ingestion import (
+    MAX_BATCH_FILES,
+    MAX_PDF_BYTES,
+    PdfIngestionError,
+    validate_pdf_bytes,
+)
 from app.services.token_bucket import SlidingWindowTokenBucket
 from app.services.zip_export import (
     build_reports_zip,
@@ -233,7 +239,7 @@ async def upload_candidate_cvs(
 
     for upload, client_id in zip(files, client_ids, strict=True):
         file_name = upload.filename or "candidate.pdf"
-        pdf_bytes = await upload.read()
+        pdf_bytes = await read_upload_bounded(upload, MAX_PDF_BYTES)
         try:
             await asyncio.to_thread(validate_pdf_bytes, pdf_bytes, file_name)
         except PdfIngestionError as exc:
@@ -264,13 +270,19 @@ async def upload_candidate_cvs(
             pdf_bytes=pdf_bytes,
             skip_validation=skip_validation,
         )
+        try:
+            pipeline.enqueue(job)
+        except asyncio.QueueFull as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Processing queue is full. Please try again shortly.",
+            ) from exc
         event_hub.publish_job_event(
             position_id=position_id,
             uploader_user_id=user.id,
             client_id=client_id,
             job={"kind": "queued"},
         )
-        pipeline.enqueue(job)
         accepted.append(client_id)
 
     return UploadBatchResponse(
@@ -308,6 +320,30 @@ async def stream_position_events(
     )
 
 
+async def _claim_report(db: AsyncSession, candidate_id: uuid.UUID) -> bool:
+    """Atomically claim a candidate's report for queuing if it is not already busy."""
+    claim_stmt = (
+        update(Report)
+        .where(
+            Report.candidate_id == candidate_id,
+            Report.status.notin_(BUSY_REPORT_STATUSES),
+        )
+        .values(status="queued")
+    )
+    claim_result = await db.execute(claim_stmt)
+    return (claim_result.rowcount or 0) > 0
+
+
+async def _restore_report_status(
+    db: AsyncSession, candidate_id: uuid.UUID, status_value: str
+) -> None:
+    await db.execute(
+        update(Report)
+        .where(Report.candidate_id == candidate_id, Report.status == "queued")
+        .values(status=status_value)
+    )
+
+
 @router.post(
     "/candidates/{candidate_id}/regenerate",
     response_model=RegenerateResponse,
@@ -324,39 +360,39 @@ async def regenerate_candidate_report(
     active_template = await _require_active_template(db)
     candidate = await _require_candidate_with_report(db, position_id, candidate_id)
     assert candidate.report is not None
+    previous_status = candidate.report.status
 
     # Atomic conditional status transition prevents concurrent worker races (TOCTOU).
-    claim_stmt = (
-        update(Report)
-        .where(
-            Report.candidate_id == candidate.id,
-            Report.status.notin_(BUSY_REPORT_STATUSES),
-        )
-        .values(status="queued")
-    )
-    claim_result = await db.execute(claim_stmt)
-    if (claim_result.rowcount or 0) == 0:
+    if not await _claim_report(db, candidate.id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This report is already regenerating.",
         )
     await db.commit()
-    await db.refresh(candidate.report)
+
+    try:
+        pipeline.enqueue(
+            RegenerateJob(
+                job_id=str(uuid.uuid4()),
+                position_id=position_id,
+                candidate_id=candidate.id,
+                template_id=active_template.id,
+                requested_by_user_id=user.id,
+                requested_by_email=user.email,
+            )
+        )
+    except asyncio.QueueFull as exc:
+        await _restore_report_status(db, candidate.id, previous_status)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Processing queue is full. Please try again shortly.",
+        ) from exc
 
     event_hub.publish_report_event(
         position_id=position_id,
         candidate_id=candidate.id,
         status="queued",
-    )
-    pipeline.enqueue(
-        RegenerateJob(
-            job_id=str(uuid.uuid4()),
-            position_id=position_id,
-            candidate_id=candidate.id,
-            template_id=active_template.id,
-            requested_by_user_id=user.id,
-            requested_by_email=user.email,
-        )
     )
     return RegenerateResponse(queued_ids=[candidate.id], skipped_ids=[])
 
@@ -377,58 +413,73 @@ async def bulk_regenerate_reports(
     await _require_position(db, position_id)
     active_template = await _require_active_template(db)
 
-    stmt = (
-        select(Candidate)
+    id_stmt = (
+        select(Report.candidate_id, Report.status)
+        .join(Candidate, Candidate.id == Report.candidate_id)
         .where(Candidate.position_id == position_id)
-        .options(selectinload(Candidate.report))
     )
     if payload is not None and payload.candidate_ids is not None:
         if not payload.candidate_ids:
             return RegenerateResponse(queued_ids=[], skipped_ids=[])
-        stmt = stmt.where(Candidate.id.in_(payload.candidate_ids))
+        id_stmt = id_stmt.where(Candidate.id.in_(payload.candidate_ids))
 
-    candidates = list((await db.scalars(stmt)).all())
-    queued_ids: list[uuid.UUID] = []
-    skipped_ids: list[uuid.UUID] = []
+    target_rows = list((await db.execute(id_stmt)).all())
+    if not target_rows:
+        return RegenerateResponse(queued_ids=[], skipped_ids=[])
 
-    for candidate in candidates:
-        if candidate.report is None:
-            continue
-        claim_stmt = (
-            update(Report)
-            .where(
-                Report.candidate_id == candidate.id,
-                Report.status.notin_(BUSY_REPORT_STATUSES),
-            )
-            .values(status="queued")
+    target_ids = [row.candidate_id for row in target_rows]
+    previous_statuses = {row.candidate_id: row.status for row in target_rows}
+
+    claim_stmt = (
+        update(Report)
+        .where(
+            Report.candidate_id.in_(target_ids),
+            Report.status.notin_(BUSY_REPORT_STATUSES),
         )
-        claim_result = await db.execute(claim_stmt)
-        if (claim_result.rowcount or 0) == 0:
-            skipped_ids.append(candidate.id)
-            continue
-        queued_ids.append(candidate.id)
+        .values(status="queued")
+        .returning(Report.candidate_id)
+    )
+    claimed_set = set((await db.scalars(claim_stmt)).all())
+    queued_ids = [cid for cid in target_ids if cid in claimed_set]
+    skipped_ids = [cid for cid in target_ids if cid not in claimed_set]
 
     if queued_ids:
         await db.commit()
-        for candidate in candidates:
-            if candidate.id in queued_ids and candidate.report is not None:
-                await db.refresh(candidate.report)
-        for cid in queued_ids:
+        enqueued_ids: list[uuid.UUID] = []
+        overflow_ids: list[uuid.UUID] = []
+        for idx, cid in enumerate(queued_ids):
+            try:
+                pipeline.enqueue(
+                    RegenerateJob(
+                        job_id=str(uuid.uuid4()),
+                        position_id=position_id,
+                        candidate_id=cid,
+                        template_id=active_template.id,
+                        requested_by_user_id=user.id,
+                        requested_by_email=user.email,
+                    )
+                )
+            except asyncio.QueueFull:
+                overflow_ids = queued_ids[idx:]
+                break
             event_hub.publish_report_event(
                 position_id=position_id,
                 candidate_id=cid,
                 status="queued",
             )
-            pipeline.enqueue(
-                RegenerateJob(
-                    job_id=str(uuid.uuid4()),
-                    position_id=position_id,
-                    candidate_id=cid,
-                    template_id=active_template.id,
-                    requested_by_user_id=user.id,
-                    requested_by_email=user.email,
+            enqueued_ids.append(cid)
+
+        if overflow_ids:
+            for cid in overflow_ids:
+                await _restore_report_status(db, cid, previous_statuses[cid])
+            await db.commit()
+            if not enqueued_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Processing queue is full. Please try again shortly.",
                 )
-            )
+            queued_ids = enqueued_ids
+            skipped_ids.extend(overflow_ids)
 
     return RegenerateResponse(queued_ids=queued_ids, skipped_ids=skipped_ids)
 
@@ -450,9 +501,10 @@ async def replace_candidate_cv(
     active_template = await _require_active_template(db)
     candidate = await _require_candidate_with_report(db, position_id, candidate_id)
     assert candidate.report is not None
+    previous_status = candidate.report.status
 
     file_name = file.filename or "candidate.pdf"
-    pdf_bytes = await file.read()
+    pdf_bytes = await read_upload_bounded(file, MAX_PDF_BYTES)
     try:
         await asyncio.to_thread(validate_pdf_bytes, pdf_bytes, file_name)
     except PdfIngestionError as exc:
@@ -461,39 +513,38 @@ async def replace_candidate_cv(
             detail=exc.message,
         ) from exc
 
-    claim_stmt = (
-        update(Report)
-        .where(
-            Report.candidate_id == candidate.id,
-            Report.status.notin_(BUSY_REPORT_STATUSES),
-        )
-        .values(status="queued")
-    )
-    claim_result = await db.execute(claim_stmt)
-    if (claim_result.rowcount or 0) == 0:
+    if not await _claim_report(db, candidate.id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This candidate's report is already regenerating.",
         )
     await db.commit()
-    await db.refresh(candidate.report)
+
+    try:
+        pipeline.enqueue(
+            ReplaceCvJob(
+                job_id=str(uuid.uuid4()),
+                position_id=position_id,
+                candidate_id=candidate.id,
+                template_id=active_template.id,
+                requested_by_user_id=user.id,
+                requested_by_email=user.email,
+                file_name=file_name,
+                pdf_bytes=pdf_bytes,
+            )
+        )
+    except asyncio.QueueFull as exc:
+        await _restore_report_status(db, candidate.id, previous_status)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Processing queue is full. Please try again shortly.",
+        ) from exc
 
     event_hub.publish_report_event(
         position_id=position_id,
         candidate_id=candidate.id,
         status="queued",
-    )
-    pipeline.enqueue(
-        ReplaceCvJob(
-            job_id=str(uuid.uuid4()),
-            position_id=position_id,
-            candidate_id=candidate.id,
-            template_id=active_template.id,
-            requested_by_user_id=user.id,
-            requested_by_email=user.email,
-            file_name=file_name,
-            pdf_bytes=pdf_bytes,
-        )
     )
     return RegenerateResponse(queued_ids=[candidate.id], skipped_ids=[])
 

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import time
 import uuid
 from collections import OrderedDict
@@ -12,7 +13,10 @@ DEFAULT_SSE_HEARTBEAT_SECONDS = 15.0
 DEFAULT_REPLAY_TTL_SECONDS = 120.0
 DEFAULT_IN_PROGRESS_REPLAY_TTL_SECONDS = 900.0
 DEFAULT_MAX_REPLAY_PER_USER = 200
+DEFAULT_MAX_SUBSCRIBER_QUEUE_SIZE = 256
 _TERMINAL_JOB_KINDS = frozenset({"ready", "flagged", "failed"})
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(eq=False)
@@ -36,6 +40,7 @@ class PositionEventHub:
         replay_ttl_seconds: float = DEFAULT_REPLAY_TTL_SECONDS,
         in_progress_ttl_seconds: float = DEFAULT_IN_PROGRESS_REPLAY_TTL_SECONDS,
         max_replay_per_user: int = DEFAULT_MAX_REPLAY_PER_USER,
+        max_subscriber_queue_size: int = DEFAULT_MAX_SUBSCRIBER_QUEUE_SIZE,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._subscribers: dict[uuid.UUID, set[_Subscriber]] = {}
@@ -43,7 +48,25 @@ class PositionEventHub:
         self._replay_ttl_seconds = replay_ttl_seconds
         self._in_progress_ttl_seconds = in_progress_ttl_seconds
         self._max_replay_per_user = max_replay_per_user
+        self._max_subscriber_queue_size = max(1, max_subscriber_queue_size)
         self._clock = clock
+
+    def _enqueue_subscriber_event(self, sub: _Subscriber, payload: dict[str, Any]) -> None:
+        try:
+            sub.queue.put_nowait(payload)
+        except asyncio.QueueFull:
+            try:
+                sub.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                sub.queue.put_nowait(payload)
+            except asyncio.QueueFull:
+                pass
+            logger.warning(
+                "sse_subscriber_queue_overflow maxsize=%d",
+                sub.queue.maxsize,
+            )
 
     def _prune_replay(
         self,
@@ -67,11 +90,14 @@ class PositionEventHub:
         position_id: uuid.UUID,
         user_id: uuid.UUID,
     ) -> AsyncIterator[asyncio.Queue[dict[str, Any]]]:
-        sub = _Subscriber(user_id=user_id, queue=asyncio.Queue())
+        sub = _Subscriber(
+            user_id=user_id,
+            queue=asyncio.Queue(maxsize=self._max_subscriber_queue_size),
+        )
         replay_bucket = self._prune_replay((position_id, user_id), self._clock())
         if replay_bucket:
             for entry in replay_bucket.values():
-                sub.queue.put_nowait(entry.payload)
+                self._enqueue_subscriber_event(sub, entry.payload)
         bucket = self._subscribers.setdefault(position_id, set())
         bucket.add(sub)
         try:
@@ -116,7 +142,7 @@ class PositionEventHub:
 
         for sub in list(self._subscribers.get(position_id, ())):
             if sub.user_id == uploader_user_id:
-                sub.queue.put_nowait(payload)
+                self._enqueue_subscriber_event(sub, payload)
 
     def publish_report_event(
         self,
@@ -131,7 +157,7 @@ class PositionEventHub:
             "status": status,
         }
         for sub in list(self._subscribers.get(position_id, ())):
-            sub.queue.put_nowait(payload)
+            self._enqueue_subscriber_event(sub, payload)
 
 
 async def stream_position_sse(

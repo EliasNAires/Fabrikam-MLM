@@ -148,8 +148,91 @@ async def test_list_positions_orders_newest_first_with_candidate_and_ready_count
     items = response.json()
     assert [item["job_title"] for item in items] == ["Newer Role", "Older Role"]
     assert items[0]["candidate_count"] == 0
+    assert items[0]["ready_count"] == 0
     assert items[1]["candidate_count"] == 2
     assert items[1]["ready_count"] == 1
+
+
+async def test_list_positions_uses_single_aggregate_query_without_extracted_data(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSessionAdapter,
+    seeded_users: dict[str, User],
+) -> None:
+    from sqlalchemy import event as sa_event
+
+    clara = seeded_users["clara.whitfield@fabrikam.example"]
+    daniel = seeded_users["daniel.okafor@fabrikam.example"]
+    template = Template(
+        uploaded_by=daniel.id,
+        version_number=1,
+        status="active",
+        file_name="template_v1.docx",
+        schema={"fields": []},
+        docx_file_path="templates/v1.docx",
+    )
+    pos = Position(created_by=clara.id, job_title="CFO", hiring_company="Halden")
+    db_session.add_all([template, pos])
+    await db_session.flush()
+
+    cand = Candidate(
+        position_id=pos.id,
+        full_name="Amelia Castellano",
+        cv_file_path=f"positions/{pos.id}/cvs/c1.pdf",
+    )
+    db_session.add(cand)
+    await db_session.flush()
+    db_session.add(
+        Report(
+            candidate_id=cand.id,
+            template_id=template.id,
+            generated_by=clara.id,
+            status="ready",
+            extracted_data={"bio": "very large payload"},
+            blank_fields=[],
+            docx_file_path=f"positions/{pos.id}/reports/c1.docx",
+        )
+    )
+    await db_session.commit()
+
+    await _sign_in(api_client, clara.email)
+
+    executed_sql: list[str] = []
+    engine = db_session._session.bind
+    assert engine is not None
+
+    def _capture_sql(
+        _conn: object, _cursor: object, statement: str, *_args: object
+    ) -> None:
+        executed_sql.append(statement)
+
+    sa_event.listen(engine, "before_cursor_execute", _capture_sql)
+    try:
+        response = await api_client.get("/api/positions")
+    finally:
+        sa_event.remove(engine, "before_cursor_execute", _capture_sql)
+
+    assert response.status_code == 200
+    items = response.json()
+    assert len(items) == 1
+    assert items[0]["candidate_count"] == 1
+    assert items[0]["ready_count"] == 1
+    assert items[0]["created_by_name"] == "Clara Whitfield"
+
+    # Exclude the auth user lookup (SELECT ... FROM users WHERE users.id = ...).
+    position_queries = [
+        sql for sql in executed_sql if "FROM POSITIONS" in sql.upper()
+    ]
+    non_auth_queries = [
+        sql
+        for sql in executed_sql
+        if not (
+            "FROM USERS" in sql.upper()
+            and "FROM POSITIONS" not in sql.upper()
+        )
+    ]
+    assert len(position_queries) == 1
+    assert len(non_auth_queries) == 1
+    assert all("EXTRACTED_DATA" not in sql.upper() for sql in executed_sql)
 
 
 async def test_get_position_returns_detail_with_duplicates_and_active_template_version(
