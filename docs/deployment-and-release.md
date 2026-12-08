@@ -127,7 +127,7 @@ Estimated monthly run rate for the production topology (fits comfortably within 
 | **Log Analytics & App Insights** | Pay-as-you-go (5 GB/mo free tier) | ~$0–$2 |
 | **Total Estimated Run Rate** | | **~$38–$54 / mo** |
 
-*(The provisioned Azure OpenAI `/responses` endpoint is external to the Resource Group and billed separately.)*
+*(The provisioned Azure OpenAI `/responses` endpoint is external to the Resource Group and billed separately. Calibration measured ~2,650 tokens per CV on average — about **$0.0093 per CV** (≈$9.30 per 1,000 CVs) and up to ~$0.043 for the densest 5%, at gpt-5.1 list price of $1.25 / 1M input and $10 / 1M output tokens; rejecting a non-CV costs ~$0.0014. Verify against the Azure price sheet. Source: [`pipeline-calibration.md`](pipeline-calibration.md) §4b.)*
 
 ---
 
