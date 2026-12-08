@@ -95,6 +95,10 @@ Classify outline elements into five buckets:
      ONLY the individual scalar fields (`kind: "single"`, one field per distinct label);
      do NOT emit a field for the section heading itself and NEVER combine two different
      labeled fields (such as Position and Company) into one field's `targets`.
+   - Use `kind: "list"` (not "single") for a labeled field that naturally holds several
+     short values, even when the template shows one line or a single example value
+     (e.g., Languages, Skills, Interests). Singular personal details stay `kind: "single"`
+     (e.g., Nationality, Marital status, Year of birth, Address).
    - MULTI-ANCHOR GROUPING: Put multiple entries in `targets` ONLY when the EXACT SAME
      logical CV field (same value) appears in multiple places in the document (e.g., Email
      or Current Position repeated in both a summary block and a Personal Details table).
