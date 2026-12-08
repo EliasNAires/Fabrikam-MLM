@@ -42,7 +42,7 @@ docker compose up -d
 
 Environment behavior is strictly env-var driven—no `if dev:` branches in business logic:
 
-- **Root `.env` (gitignored, template in `.env.example`):** Configuration file read by FastAPI (`pydantic-settings` fails fast on missing `DATABASE_URL`, `SESSION_SECRET`, and active AI credentials when `MOCK_AI=false`; Blob Storage credentials are validated on first storage access). `compose.yaml` uses matching local Postgres defaults (`fabrikam` / `fabrikam_dev` / `fabrikam`, with optional `POSTGRES_PORT` override); `BACKEND_URL` in `.env.example` is only consumed by Next.js via `frontend/.env.local` or container env.
+- **Root `.env` (gitignored, template in `.env.example`):** Configuration file read by FastAPI (`pydantic-settings` fails fast on missing `DATABASE_URL`, `SESSION_SECRET`, active AI credentials when `MOCK_AI=false`, blank or reused Consultant/Manager/DB seed passwords, and dev default seed passwords when `COOKIE_SECURE=true`; Blob Storage credentials are validated on first storage access). `compose.yaml` uses matching local Postgres defaults (`fabrikam` / `fabrikam_dev` / `fabrikam`, with optional `POSTGRES_PORT` override); `BACKEND_URL` in `.env.example` is only consumed by Next.js via `frontend/.env.local` or container env.
 - **`frontend/.env.local` (gitignored, template in `frontend/.env.local.example`):** Single line `BACKEND_URL=http://localhost:8000` (server-side only; never `NEXT_PUBLIC_`).
 
 | Variable | Local Default | Azure Production | Purpose |
@@ -56,8 +56,8 @@ Environment behavior is strictly env-var driven—no `if dev:` branches in busin
 | `AZURE_OPENAI_*` / `OPENAI_TPM_LIMIT` | Placeholder / `10000` | Endpoint, Key Vault secret, deployment, TPM limit | Server-side Azure OpenAI `/responses` API (`store: false`) |
 | `PERSONAL_OPENAI_*` | Optional (local only) | *(unset)* | Personal `/responses` key/model/base URL used only when `MOCK_AI=false` and `AI_PROFILE=personal` |
 | `SESSION_SECRET` | Dev random string | Key Vault secret | Signs `HttpOnly` session cookies (`itsdangerous`) |
-| `SEED_CONSULTANT_PASSWORD` | `fabrikam-consultant-dev` (default) | Key Vault secret (distinct, non-default) | Password used by `app.services.seed` for seeded Consultant accounts (must differ from Manager password) |
-| `SEED_MANAGER_PASSWORD` | `fabrikam-manager-dev` (default) | Key Vault secret (distinct, non-default) | Password used by `app.services.seed` for the seeded Manager account (must differ from Consultant password) |
+| `SEED_CONSULTANT_PASSWORD` | `fabrikam-consultant-dev` (default) | Key Vault secret (distinct, non-default) | Password used by `app.services.seed` for seeded Consultant accounts (must differ from Manager and `DATABASE_URL` passwords; dev default rejected when `COOKIE_SECURE=true`) |
+| `SEED_MANAGER_PASSWORD` | `fabrikam-manager-dev` (default) | Key Vault secret (distinct, non-default) | Password used by `app.services.seed` for the seeded Manager account (must differ from Consultant and `DATABASE_URL` passwords; dev default rejected when `COOKIE_SECURE=true`) |
 | `COOKIE_SECURE` | `false` (HTTP) | `true` (HTTPS) | Cookie `Secure` attribute parity |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | *(unset — no-op)* | App Insights connection string | Enables `azure-monitor-opentelemetry` telemetry export in Azure |
 | `BACKEND_URL` | `http://localhost:8000` | Internal Container App FQDN | Server-side Next.js → FastAPI proxy target (never `NEXT_PUBLIC_`) |

@@ -307,6 +307,8 @@ Configure these in **Settings → Secrets and variables → Actions** for `.gith
 
 Normal Backend container startups run `python -m app.services.seed` (insert-only), so updating Key Vault secrets alone never silently overwrites existing user hashes. When `COOKIE_SECURE=true`, backend configuration also rejects dev default passwords and any password reused across Consultant, Manager, and `DATABASE_URL`. Rotate credentials explicitly from an authenticated operator terminal:
 
+> **Upgrade ordering (first migration off `SEED_DEFAULT_PASSWORD`):** Run Steps 1–3 below **before** pushing/deploying the updated Backend container image so `SEED_CONSULTANT_PASSWORD` and `SEED_MANAGER_PASSWORD` are already injected from Key Vault before `COOKIE_SECURE=true` validates them at boot. Then deploy the new Backend image and run Steps 5–6.
+
 ```bash
 set -euo pipefail
 RG="rg-fabrikam-prod"
@@ -324,16 +326,16 @@ export AZURE_OPENAI_ENDPOINT=$(az containerapp show -g "$RG" -n "$BACKEND_APP" \
   --query "properties.template.containers[0].env[?name=='AZURE_OPENAI_ENDPOINT'].value | [0]" -o tsv)
 export AZURE_OPENAI_API_KEY=$(az keyvault secret show --vault-name "$KV_NAME" --name "azure-openai-api-key" --query value -o tsv)
 export SESSION_SECRET=$(az keyvault secret show --vault-name "$KV_NAME" --name "session-secret" --query value -o tsv)
+BACKEND_IMAGE=$(az containerapp show -g "$RG" -n "$BACKEND_APP" --query "properties.template.containers[0].image" -o tsv)
+FRONTEND_IMAGE=$(az containerapp show -g "$RG" -n "fabrikam-frontend" --query "properties.template.containers[0].image" -o tsv)
 
 for var in AZURE_OPENAI_ENDPOINT AZURE_OPENAI_API_KEY SESSION_SECRET \
+           BACKEND_IMAGE FRONTEND_IMAGE \
            POSTGRES_ADMIN_PASSWORD SEED_CONSULTANT_PASSWORD SEED_MANAGER_PASSWORD; do
   : "${!var:?Missing required value for $var}"
 done
 
-# 3. Update Key Vault + PostgreSQL via Bicep (pass the currently running image tags!)
-BACKEND_IMAGE=$(az containerapp show -g "$RG" -n "$BACKEND_APP" --query "properties.template.containers[0].image" -o tsv)
-FRONTEND_IMAGE=$(az containerapp show -g "$RG" -n "fabrikam-frontend" --query "properties.template.containers[0].image" -o tsv)
-
+# 3. Update Key Vault + PostgreSQL via Bicep (preserving the currently running image tags)
 az deployment group create \
   --resource-group "$RG" \
   --template-file infra/main.bicep \
