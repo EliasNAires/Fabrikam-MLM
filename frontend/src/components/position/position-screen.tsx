@@ -146,22 +146,7 @@ export function PositionScreen({ positionId }: { positionId: string }) {
 
   if (loadError) {
     if (isNotFound) {
-      return (
-        <AppShell breadcrumbs={[{ label: "Positions", href: "/" }, { label: "Not found" }]}>
-          <EmptyState
-            icon={Briefcase}
-            iconTone="muted"
-            headingAs="h1"
-            title="This position doesn't exist"
-            body="It may have been deleted, or the link is incomplete."
-            actions={
-              <Button asChild>
-                <Link href="/">Back to positions</Link>
-              </Button>
-            }
-          />
-        </AppShell>
-      );
+      return <PositionNotFound />;
     }
     return (
       <AppShell breadcrumbs={[{ label: "Positions", href: "/" }, { label: "Position" }]}>
@@ -398,6 +383,27 @@ export function PositionScreen({ positionId }: { positionId: string }) {
           />
         </>
       )}
+    </AppShell>
+  );
+}
+
+/** Shared 404 view used both by app/(app)/positions/[id]/not-found.tsx and client-side NotFoundError. */
+export function PositionNotFound() {
+  useDocumentTitle("Not found");
+  return (
+    <AppShell breadcrumbs={[{ label: "Positions", href: "/" }, { label: "Not found" }]}>
+      <EmptyState
+        icon={Briefcase}
+        iconTone="muted"
+        headingAs="h1"
+        title="This position doesn't exist"
+        body="It may have been deleted, or the link is incomplete."
+        actions={
+          <Button asChild>
+            <Link href="/">Back to positions</Link>
+          </Button>
+        }
+      />
     </AppShell>
   );
 }

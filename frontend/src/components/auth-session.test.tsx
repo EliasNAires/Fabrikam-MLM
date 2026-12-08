@@ -62,7 +62,7 @@ describe("LoginPage", () => {
     await user.type(screen.getByLabelText("Password"), "wrong");
     await user.click(screen.getByRole("button", { name: "Sign in" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Email or password is incorrect.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("That email and password don't match. Try again.");
     expect(replaceMock).not.toHaveBeenCalled();
 
     await user.clear(screen.getByLabelText("Password"));

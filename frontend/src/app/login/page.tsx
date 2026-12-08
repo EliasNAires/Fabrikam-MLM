@@ -44,7 +44,7 @@ function LoginForm() {
             if (user) {
               router.replace(safeNextPath(searchParams.get("next")));
             } else {
-              setError("Email or password is incorrect.");
+              setError("That email and password don't match. Try again.");
             }
           } catch (err) {
             if (err instanceof TypeError) {

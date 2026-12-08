@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { AppShell } from "@/components/app-shell";
-import { EmptyState, PageHeader, StatCard, TruncatedText } from "@/components/kit";
+import { EmptyState, PageHeader, StatCard, TruncatedText, TruncatedTooltip } from "@/components/kit";
 import { NewPositionDialog } from "@/components/positions/new-position-dialog";
 import { useSession } from "@/components/session";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -178,14 +178,16 @@ function PositionsOverview({
             {visible.map((p) => (
               <TableRow key={p.id} className="cursor-pointer hover:bg-muted/50" onClick={() => onOpen(p.id)}>
                 <TableCell className="px-4 py-3 font-medium">
-                  <Link
-                    href={`/positions/${p.id}`}
-                    className="block truncate hover:underline"
-                    title={p.jobTitle}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {p.jobTitle}
-                  </Link>
+                  <TruncatedTooltip text={p.jobTitle}>
+                    <Link
+                      href={`/positions/${p.id}`}
+                      className="block truncate hover:underline"
+                      title={p.jobTitle}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {p.jobTitle}
+                    </Link>
+                  </TruncatedTooltip>
                 </TableCell>
                 <TableCell className="px-3 text-muted-foreground">
                   <TruncatedText text={p.hiringCompany} />

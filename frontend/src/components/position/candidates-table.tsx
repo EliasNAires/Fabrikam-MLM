@@ -2,7 +2,7 @@
 
 import { Download, FileText, MoreHorizontal, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { StatusBadge, TruncatedText } from "@/components/kit";
+import { StatusBadge, TruncatedText, TruncatedTooltip } from "@/components/kit";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -88,17 +88,19 @@ export function CandidatesTable({ candidates, newCandidateIds, ...actions }: Can
                 <TableCell className="py-3 pl-4 pr-3">
                   <div className="min-w-0">
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        className="min-w-0 truncate text-left text-sm font-medium hover:underline focus-visible:underline focus-visible:outline-none"
-                        title={candidate.fullName}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          actions.onOpen(candidate);
-                        }}
-                      >
-                        {candidate.fullName}
-                      </button>
+                      <TruncatedTooltip text={candidate.fullName}>
+                        <button
+                          type="button"
+                          className="min-w-0 truncate text-left text-sm font-medium hover:underline focus-visible:underline focus-visible:outline-none"
+                          title={candidate.fullName}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            actions.onOpen(candidate);
+                          }}
+                        >
+                          {candidate.fullName}
+                        </button>
+                      </TruncatedTooltip>
                       {isNew && (
                         <Badge tone="info" className="shrink-0">
                           New

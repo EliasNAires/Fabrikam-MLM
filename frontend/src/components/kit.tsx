@@ -2,7 +2,7 @@
 "use client";
 
 import type { LucideIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -133,26 +133,41 @@ export function TruncatedText({
   text: string;
   className?: string;
 }) {
-  const ref = useRef<HTMLSpanElement>(null);
+  return (
+    <TruncatedTooltip text={text}>
+      <span title={text} className={cn("block truncate", className)}>
+        {text}
+      </span>
+    </TruncatedTooltip>
+  );
+}
+
+/** Wraps a truncated inline/block trigger (Link, button, span) so a Radix Tooltip opens only when clipped. */
+export function TruncatedTooltip({
+  text,
+  children,
+}: {
+  text: string;
+  children: React.ReactElement<{
+    title?: string;
+    onMouseEnter?: React.MouseEventHandler<HTMLElement>;
+    onFocus?: React.FocusEventHandler<HTMLElement>;
+  }>;
+}) {
   const [truncated, setTruncated] = useState(false);
 
-  const checkOverflow = () => {
-    const el = ref.current;
-    if (el) setTruncated(el.scrollWidth > el.clientWidth);
+  const checkOverflow = (el: HTMLElement) => {
+    setTruncated(el.scrollWidth > el.clientWidth);
   };
 
   return (
     <Tooltip open={truncated ? undefined : false}>
-      <TooltipTrigger asChild>
-        <span
-          ref={ref}
-          title={text}
-          onMouseEnter={checkOverflow}
-          onFocus={checkOverflow}
-          className={cn("block truncate", className)}
-        >
-          {text}
-        </span>
+      <TooltipTrigger
+        asChild
+        onMouseEnter={(e) => checkOverflow(e.currentTarget)}
+        onFocus={(e) => checkOverflow(e.currentTarget)}
+      >
+        {children}
       </TooltipTrigger>
       <TooltipContent className="max-w-xs break-words">{text}</TooltipContent>
     </Tooltip>
