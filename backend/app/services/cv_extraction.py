@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -250,6 +251,84 @@ def build_extraction_instructions(template_schema: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_YEAR_RE = re.compile(r"\b(19|20)\d{2}\b")
+
+
+def _start_year(period: Any) -> int | None:
+    match = _YEAR_RE.search(str(period or ""))
+    return int(match.group(0)) if match else None
+
+
+def _ordering_direction(text: str) -> str | None:
+    """Return 'oldest_first' / 'newest_first' for an explicit ordering instruction, else None."""
+    lower = text.lower()
+    if "reverse chronolog" in lower or "newest first" in lower or "most recent first" in lower:
+        return "newest_first"
+    if "oldest first" in lower or "chronolog" in lower:
+        return "oldest_first"
+    return None
+
+
+def _item_start_year(item: Any, period_key: str) -> int | None:
+    if not isinstance(item, dict):
+        return None
+    year = _start_year(item.get(period_key))
+    if year is None and isinstance(item.get("roles"), list):
+        role_years = [_start_year(r.get("period")) for r in item["roles"] if isinstance(r, dict)]
+        known = [y for y in role_years if y is not None]
+        year = min(known) if known else None
+    return year
+
+
+def _sort_by_start_year(items: list[Any], period_key: str, direction: str) -> list[Any]:
+    """Stable sort by start year; entries without any year keep their relative order last."""
+
+    def key(item: Any) -> tuple[int, int]:
+        year = _item_start_year(item, period_key)
+        if year is None:
+            return (1, 0)
+        return (0, year if direction == "oldest_first" else -year)
+
+    return sorted(items, key=key)
+
+
+def apply_ordering_instructions(
+    data: dict[str, Any], template_schema: dict[str, Any]
+) -> dict[str, Any]:
+    """Enforce explicit chronological-order template instructions on career sections.
+
+    The model follows ordering instructions inconsistently when roles are concurrent, so
+    the order is applied deterministically after extraction.
+    """
+    fields_data = data.get("fields")
+    if not isinstance(fields_data, dict):
+        return data
+    nested_fields = [
+        f
+        for f in template_schema.get("fields") or []
+        if isinstance(f, dict) and f.get("kind") == "section_nested" and f.get("key")
+    ]
+    if not nested_fields:
+        return data
+
+    for inst in template_schema.get("instructions") or []:
+        text = str(inst.get("text") or "") if isinstance(inst, dict) else ""
+        direction = _ordering_direction(text)
+        if direction is None:
+            continue
+        lower = text.lower()
+        named = [f for f in nested_fields if str(f.get("label") or "").strip().lower() in lower]
+        for field in named or nested_fields:
+            companies = fields_data.get(field["key"])
+            if not isinstance(companies, list):
+                continue
+            for company in companies:
+                if isinstance(company, dict) and isinstance(company.get("roles"), list):
+                    company["roles"] = _sort_by_start_year(company["roles"], "period", direction)
+            fields_data[field["key"]] = _sort_by_start_year(companies, "company_period", direction)
+    return data
+
+
 async def _call_ai_paced(
     *,
     call_type: str,
@@ -392,4 +471,4 @@ async def extract_cv_fields(
         on_wait=on_wait,
         on_resume=on_resume,
     )
-    return result.data
+    return apply_ordering_instructions(result.data, template_schema)
