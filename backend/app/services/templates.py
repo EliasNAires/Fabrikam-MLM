@@ -120,7 +120,9 @@ Classify outline elements into five buckets:
    - Set `lock: "contact"` ONLY on contact fields (Address, Mobile, Phone, Email,
      LinkedIn); never on Name or section fields. Set `default_rule: "leave_blank"` for
      core/contact fields and `"remove_line"` for optional personal details (Year of birth,
-     Marital/Family status, Interests, optional sections).
+     Marital/Family status, Nationality, Languages, Interests, optional sections such as
+     Board Memberships or Other). Core sections are NEVER optional: Education and
+     Professional Career / Experience always use `"leave_blank"`.
 4. Manual hand-filled slots (e.g., "[Write your comments on the candidate here.]" or
    empty Comments section meant for the consultant to fill in Word) -> emit ONE field
    with `lock: "manual"`, `kind: "single"`, `kind_label: "Filled in by hand"`,
