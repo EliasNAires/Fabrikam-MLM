@@ -644,45 +644,40 @@ export function subscribeToPosition(
 
 export async function uploadCvs(
   positionId: string,
-  files: { clientId: string; file: File; skipCheck: boolean }[],
+  files: { clientId: string; file: File }[],
+  options: { skipCheck?: boolean } = {},
 ): Promise<UploadBatchResult> {
-  const accepted: string[] = [];
-  const rejected: { clientId: string; message: string }[] = [];
-
-  for (const skipValidation of [false, true]) {
-    const group = files.filter((item) => item.skipCheck === skipValidation);
-    if (group.length === 0) continue;
-
-    const form = new FormData();
-    for (const item of group) {
-      form.append("files", item.file);
-      form.append("client_ids", item.clientId);
-    }
-    form.append("skip_validation", String(skipValidation));
-
-    const { data, response, error } = await api.POST(
-      "/api/positions/{position_id}/candidates/upload",
-      {
-        params: { path: { position_id: positionId } },
-        body: form as unknown as {
-          files: string[];
-          client_ids: string[];
-          skip_validation: boolean;
-        },
-        bodySerializer: () => form,
-      },
-    );
-    assertOk(response, error, "Unable to upload CV files.");
-
-    if (data) {
-      accepted.push(...data.accepted);
-      for (const item of data.rejected) {
-        rejected.push({ clientId: item.client_id, message: item.message });
-      }
-    }
+  if (files.length === 0) {
+    return { accepted: [], rejected: [] };
   }
 
-  return { accepted, rejected };
+  const form = new FormData();
+  for (const item of files) {
+    form.append("files", item.file);
+    form.append("client_ids", item.clientId);
+  }
+  form.append("skip_validation", String(Boolean(options.skipCheck)));
+
+  const { data, response, error } = await api.POST(
+    "/api/positions/{position_id}/candidates/upload",
+    {
+      params: { path: { position_id: positionId } },
+      body: form as unknown as {
+        files: string[];
+        client_ids: string[];
+        skip_validation: boolean;
+      },
+      bodySerializer: () => form,
+    },
+  );
+  assertOk(response, error, "Unable to upload CV files.");
+
+  return {
+    accepted: data ? [...data.accepted] : [],
+    rejected: data
+      ? data.rejected.map((item) => ({ clientId: item.client_id, message: item.message }))
+      : [],
+  };
 }
 
 export async function replaceCv(positionId: string, candidateId: string, file: File): Promise<void> {

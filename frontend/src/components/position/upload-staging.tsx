@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { formatFileSize, plural } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
+// Must stay aligned with backend/app/services/pdf_ingestion.py (MAX_PDF_BYTES, MAX_BATCH_FILES).
 export const MAX_PDF_BYTES = 10 * 1024 * 1024;
 export const MAX_BATCH_FILES = 25;
 

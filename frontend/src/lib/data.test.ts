@@ -574,21 +574,27 @@ describe("frontend data seam (CV pipeline, regeneration, deletion & SSE)", () =>
     vi.stubGlobal("fetch", fetchMock);
 
     const res = await uploadCvs("pos-1", [
-      { clientId: "cid-1", file: new File(["%PDF-1.4"], "good.pdf"), skipCheck: false },
-      { clientId: "cid-2", file: new File(["nope"], "bad.pdf"), skipCheck: false },
+      { clientId: "cid-1", file: new File(["%PDF-1.4"], "good.pdf") },
+      { clientId: "cid-2", file: new File(["nope"], "bad.pdf") },
     ]);
 
     expect(res).toEqual({
       accepted: ["cid-1"],
       rejected: [{ clientId: "cid-2", message: '"bad.pdf" is not a valid PDF file.' }],
     });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     const req = fetchMock.mock.calls[0]?.[0] as Request;
     expect(req.method).toBe("POST");
     expect(req.url).toContain("/api/positions/pos-1/candidates/upload");
 
     await expect(
-      uploadCvs("pos-1", [{ clientId: "cid-3", file: new File(["%PDF"], "a.pdf"), skipCheck: true }]),
+      uploadCvs("pos-1", [{ clientId: "cid-3", file: new File(["%PDF"], "a.pdf") }], { skipCheck: true }),
     ).rejects.toBeInstanceOf(SessionExpiredError);
+
+    // Empty file list short-circuits without issuing a network request.
+    const empty = await uploadCvs("pos-1", []);
+    expect(empty).toEqual({ accepted: [], rejected: [] });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("regenerateReports hits single endpoint for 1 candidate and bulk endpoint for bulk/multiple", async () => {

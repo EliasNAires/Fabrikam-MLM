@@ -192,8 +192,9 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     await user.click(screen.getByRole("button", { name: "Process anyway" }));
     await waitFor(() => expect(mocks.uploadCvs).toHaveBeenCalledTimes(2));
     expect(mocks.uploadCvs.mock.calls[1]?.[1]).toEqual([
-      { clientId: coverId, file: coverFile, skipCheck: true },
+      { clientId: coverId, file: coverFile },
     ]);
+    expect(mocks.uploadCvs.mock.calls[1]?.[2]).toEqual({ skipCheck: true });
 
     // If it fails and consultant clicks Discard, the batch panel collapses and leave guard disengages
     act(() => {
@@ -777,9 +778,11 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     expect(screen.getByRole("button", { name: /upload cvs/i })).toBeDisabled();
 
     // Newest ready candidate (Bruno Silva) appears first in the table above Ana Pereira
-    const rows = screen.getAllByRole("row").slice(1);
-    expect(rows[0]).toHaveTextContent("Bruno Silva");
-    expect(rows[1]).toHaveTextContent("Ana Pereira");
+    await waitFor(() => {
+      const rows = screen.getAllByRole("row").slice(1);
+      expect(rows[0]).toHaveTextContent("Bruno Silva");
+      expect(rows[1]).toHaveTextContent("Ana Pereira");
+    });
 
     // Discard all collapses the panel and shows Batch closed toast
     await user.click(screen.getByRole("button", { name: "Discard all" }));
@@ -834,7 +837,7 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
       </TooltipProvider>,
     );
 
-    await screen.findByText("Ana Pereira");
+    await screen.findByRole("button", { name: "Ana Pereira" });
 
     // Selecting 1 row via checkbox does NOT open the sheet and shows Download .docx
     await user.click(screen.getByRole("checkbox", { name: "Select Ana Pereira" }));
@@ -1017,7 +1020,7 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
         <PositionScreen positionId="pos-1" />
       </TooltipProvider>,
     );
-    await screen.findByText("Ana Pereira");
+    await screen.findByRole("button", { name: "Ana Pereira" });
 
     act(() => {
       emitEvent?.({ type: "report", candidateId: "cand-1", status: "extracting" });
@@ -1032,5 +1035,65 @@ describe("PositionScreen live CV pipeline & SSE flows", () => {
     );
     expect(toastSuccessSpy).not.toHaveBeenCalled();
     toastSuccessSpy.mockRestore();
+  });
+
+  it("coalesces rapid ready and failed SSE events into a single debounced position reload", async () => {
+    let emitEvent: ((ev: PositionEvent) => void) | null = null;
+    mocks.subscribeToPosition.mockImplementation((_id: string, onEvent: (ev: PositionEvent) => void) => {
+      emitEvent = onEvent;
+      return () => {};
+    });
+
+    const candidates = [
+      baseCandidate({ id: "cand-1", fullName: "Ana Pereira", status: "generating" }),
+      baseCandidate({ id: "cand-2", fullName: "Henrik Dahl", status: "generating" }),
+      baseCandidate({ id: "cand-3", fullName: "Maya Soren", status: "generating" }),
+    ];
+    mocks.getPosition.mockResolvedValue(
+      basePosition({ candidateCount: 3, readyCount: 0, candidates }),
+    );
+
+    const { unmount } = render(
+      <TooltipProvider>
+        <PositionScreen positionId="pos-1" />
+      </TooltipProvider>,
+    );
+    await screen.findByRole("button", { name: "Ana Pereira" });
+
+    const callsAfterLoad = mocks.getPosition.mock.calls.length;
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        emitEvent?.({ type: "report", candidateId: "cand-1", status: "ready" });
+        emitEvent?.({ type: "report", candidateId: "cand-2", status: "ready" });
+        emitEvent?.({ type: "report", candidateId: "cand-3", status: "failed" });
+        emitEvent?.({
+          type: "job",
+          clientId: "cid-1",
+          job: { kind: "ready", candidateId: "cand-4" },
+          candidateName: "Nora Lind",
+        });
+      });
+
+      // No immediate burst reloads before the debounce window elapses.
+      expect(mocks.getPosition).toHaveBeenCalledTimes(callsAfterLoad);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(mocks.getPosition).toHaveBeenCalledTimes(callsAfterLoad + 1);
+
+      // Unmounting cancels any pending debounced reload.
+      act(() => {
+        emitEvent?.({ type: "report", candidateId: "cand-1", status: "ready" });
+      });
+      unmount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(350);
+      });
+      expect(mocks.getPosition).toHaveBeenCalledTimes(callsAfterLoad + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

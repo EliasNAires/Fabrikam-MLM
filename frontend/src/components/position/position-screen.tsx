@@ -56,6 +56,7 @@ import { useLeaveGuard, type LeaveGuardCopy } from "@/lib/use-leave-guard";
 import { useResource } from "@/lib/use-resource";
 
 const isBusy = (c: CandidateRow) => isReportBusy(c.status);
+const SSE_RELOAD_DEBOUNCE_MS = 300;
 
 function buildBatchLeaveCopy(
   uploadingCount: number,
@@ -151,13 +152,31 @@ export function PositionScreen({ positionId }: { positionId: string }) {
   // 404/bad-id routes never open an SSE stream. Replays recent job states on connect/reconnect.
   useEffect(() => {
     if (!hasLoaded) return;
-    return subscribeToPosition(
+    let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+    const cancelPendingReload = () => {
+      if (reloadTimer !== null) {
+        clearTimeout(reloadTimer);
+        reloadTimer = null;
+      }
+    };
+    const scheduleReload = () => {
+      cancelPendingReload();
+      reloadTimer = setTimeout(() => {
+        reloadTimer = null;
+        reload();
+      }, SSE_RELOAD_DEBOUNCE_MS);
+    };
+    const reloadNow = () => {
+      cancelPendingReload();
+      reload();
+    };
+    const unsubscribe = subscribeToPosition(
       positionId,
       (event) => {
         if (event.type === "job") {
           pendingReconnectIdsRef.current?.delete(event.clientId);
           dispatch({ type: "job_event", id: event.clientId, job: event.job, candidateName: event.candidateName });
-          if (event.job.kind === "ready") reload();
+          if (event.job.kind === "ready") scheduleReload();
           return;
         }
         if (event.type === "sync") {
@@ -181,21 +200,25 @@ export function PositionScreen({ positionId }: { positionId: string }) {
           };
         });
         if (event.status === "ready" || event.status === "failed") {
-          reload();
+          scheduleReload();
         }
       },
       {
-        onOpen: reload,
+        onOpen: reloadNow,
         onReconnect: () => {
           const pendingIds = batchItemsRef.current
             .filter((item) => isBatchItemInProgress(item) && !inFlightUploadIdsRef.current.has(item.id))
             .map((item) => item.id);
           pendingReconnectIdsRef.current = new Set(pendingIds);
-          reload();
+          reloadNow();
         },
         onError: reportError,
       },
     );
+    return () => {
+      cancelPendingReload();
+      unsubscribe();
+    };
   }, [hasLoaded, positionId, reload, reportError, setPosition]);
 
   const batchActive = hasUnsavedWork(batch);
@@ -295,11 +318,11 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     );
   }
 
-  const send = async (items: { clientId: string; file: File; skipCheck: boolean }[]) => {
+  const send = async (items: { clientId: string; file: File }[], skipCheck = false) => {
     items.forEach(({ clientId }) => inFlightUploadIdsRef.current.add(clientId));
     setUploadingCount((c) => c + items.length);
     try {
-      const result = await uploadCvs(position.id, items);
+      const result = await uploadCvs(position.id, items, { skipCheck });
       result.rejected.forEach(({ clientId, message }) =>
         dispatch({ type: "job_event", id: clientId, job: { kind: "failed", message } }),
       );
@@ -332,12 +355,12 @@ export function PositionScreen({ positionId }: { positionId: string }) {
     setStaged([]);
     setActionError(null);
     dispatch({ type: "files_added", files: added });
-    void send(added.map(({ id, file }) => ({ clientId: id, file, skipCheck: false })));
+    void send(added.map(({ id, file }) => ({ clientId: id, file })), false);
   };
 
   const resend = (item: BatchItem, skipCheck: boolean) => {
     dispatch({ type: "resend", id: item.id, skipCheck });
-    void send([{ clientId: item.id, file: item.file, skipCheck }]);
+    void send([{ clientId: item.id, file: item.file }], skipCheck);
   };
 
   const regenerate = async (
