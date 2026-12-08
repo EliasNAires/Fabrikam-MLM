@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from io import BytesIO
 from typing import Any
 
+import pytest
 from docx import Document
 from docx.shared import Pt, RGBColor
 
@@ -12,6 +13,72 @@ def _save_doc(doc: Document) -> bytes:
     buf = BytesIO()
     doc.save(buf)
     return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "bypass", ["extra_example_anchors", "instruction", "cover_metadata", "remove_line"]
+)
+def test_manual_placeholder_survives_overlapping_anchors(bypass: str) -> None:
+    placeholder = "[Consultant to complete manually.]"
+    doc = Document()
+    doc.add_paragraph("Comments")  # p0
+    doc.add_paragraph(placeholder)  # p1
+    doc.add_paragraph("Education")  # p2
+    doc.add_paragraph("Example degree")  # p3
+    schema: dict[str, Any] = {
+        "fields": [
+            {
+                "key": "comments",
+                "label": "Comments",
+                "kind": "single",
+                "lock": "manual",
+                "missing_policy": "leave_blank",
+                "targets": [{"anchor": "p1", "fill_pattern": "whole_line"}],
+            }
+        ],
+    }
+    if bypass == "extra_example_anchors":
+        schema["fields"].append(
+            {
+                "key": "education",
+                "label": "Education",
+                "kind": "section_list",
+                "section": "Education",
+                "targets": [{"anchor": "p3", "fill_pattern": "whole_line"}],
+                "extra_example_anchors": ["p1"],
+                "missing_policy": "remove_line",
+            }
+        )
+    elif bypass == "instruction":
+        schema["instructions"] = [{"text": "Remove this instruction", "anchors": ["p1"]}]
+    elif bypass == "cover_metadata":
+        schema["cover_metadata"] = [
+            {"kind": "candidate_name", "anchor": "p1", "fill_pattern": "whole_line"}
+        ]
+    elif bypass == "remove_line":
+        schema["fields"].append(
+            {
+                "key": "missing_scalar",
+                "label": "Missing scalar",
+                "kind": "single",
+                "lock": None,
+                "missing_policy": "remove_line",
+                "targets": [{"anchor": "p1", "fill_pattern": "whole_line"}],
+            }
+        )
+
+    rendered = render_candidate_report(
+        template_docx_bytes=_save_doc(doc),
+        template_schema=schema,
+        extracted_data={"full_name": "Nora Lind", "fields": {}},
+        job_title="CEO",
+        hiring_company="Acme",
+        prepared_by_email="mgr@fabrikam.example",
+        generated_at=datetime(2026, 12, 7, 10, 0, tzinfo=UTC),
+    )
+
+    out_doc = Document(BytesIO(rendered.docx_bytes))
+    assert placeholder in [p.text for p in out_doc.paragraphs]
 
 
 def _build_synthetic_template_docx() -> tuple[bytes, dict[str, Any]]:
@@ -769,6 +836,3 @@ def test_empty_education_clears_entire_prototype_row_when_target_is_first_cell()
     assert example_period not in rendered_text
     assert rendered.blank_fields == ("Education",)
     assert [cell.text for cell in out_doc.tables[0].rows[0].cells] == ["", ""]
-
-
-

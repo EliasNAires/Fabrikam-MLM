@@ -561,6 +561,37 @@ def _schedule_section_nested(
             clones.append((ref.order_rank, _do_clone_para))
 
 
+def _protect_manual_targets(
+    template_schema: dict[str, Any],
+    anchors: dict[str, _AnchorRef],
+    body_paragraphs: list[_AnchorRef],
+) -> tuple[dict[str, _AnchorRef], list[_AnchorRef]]:
+    """Hide manual-lock target elements from every other render path.
+
+    Manual slots must survive verbatim, but other fields' extra example anchors,
+    instruction anchors, cover metadata, or overlapping targets could otherwise delete
+    or overwrite them. Refs in the same table row share the row as structural element,
+    so a protected row is protected for all of its cells.
+    """
+    protected: set[Any] = set()
+    for field in template_schema.get("fields") or []:
+        if not isinstance(field, dict):
+            continue
+        if field.get("lock") != "manual" and field.get("missing_policy") != "keep_placeholder":
+            continue
+        for target in field.get("targets") or []:
+            if not isinstance(target, dict):
+                continue
+            ref = anchors.get(str(target.get("anchor") or ""))
+            if ref is not None and ref.structural_element is not None:
+                protected.add(ref.structural_element)
+    if not protected:
+        return anchors, body_paragraphs
+    kept = {k: r for k, r in anchors.items() if r.structural_element not in protected}
+    kept_body = [r for r in body_paragraphs if r.structural_element not in protected]
+    return kept, kept_body
+
+
 def render_candidate_report(
     *,
     template_docx_bytes: bytes,
@@ -574,6 +605,7 @@ def render_candidate_report(
     """Deterministically populate a .docx template from TEMPLATE.schema + extracted_data."""
     document = Document(BytesIO(template_docx_bytes))
     anchors, body_paragraphs = _build_anchor_map(document)
+    anchors, body_paragraphs = _protect_manual_targets(template_schema, anchors, body_paragraphs)
 
     full_name = str(extracted_data.get("full_name") or "").strip()
     field_values: dict[str, Any] = extracted_data.get("fields") or {}
