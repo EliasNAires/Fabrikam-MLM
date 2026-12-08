@@ -102,7 +102,16 @@ All figures below come from the deliberately adversarial synthetic sets (dense 6
 | Missing-field handling (exact blank-field list per report) | 100% → 81–100% | 50–64% → 62–81% |
 | Invented values | 0 → 2 values in 1 of 4 runs (one scanned CV; 0 in 12 targeted repeats) | 0 → 0 |
 
-**Field-level precision & recall — final code, pooled over all runs** (counts, not per-report pass rates):
+**Headline — field-level recall & precision, final code, both exam sets pooled (7 runs, 3,700 expected values):**
+
+| KPI | Definition | Result |
+| :--- | :--- | :---: |
+| **Recall** | Correct values ÷ all values the CVs actually contain (single fields + career/list entries) | **97.8%** (3,618 / 3,700) |
+| **Precision** | Correct values ÷ all values written into reports, invented values included | **96.7%** (3,618 / 3,740) |
+
+Per set: `held_out` 97.1% recall / 95.6% precision; `held_out_v2` 98.8% / 98.5%.
+
+**Breakdown by field type** (counts, not per-report pass rates):
 
 | KPI | `held_out` (4 runs) | `held_out_v2` (3 runs) |
 | :--- | :---: | :---: |
