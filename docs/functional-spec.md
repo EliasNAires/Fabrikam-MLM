@@ -12,7 +12,7 @@ This document formalizes the behavioral specification for the **Fabrikam Candida
 
 ### 1.2 Position Management
 * **FR-3 (Create & Update Position):** Consultants and Managers shall be able to create a Position with a `job_title` and `hiring_company` (injected into report cover pages and confidentiality notices); the backend API (`PATCH /api/positions/{id}`) also supports updating those fields.
-* **FR-4 (Delete Position):** Only Managers shall be able to delete a Position (behind a type-to-confirm dialog matching the position name), cascading to its Candidates, stored CV PDFs, extracted data, and generated `.docx` reports.
+* **FR-4 (Delete Position):** Only Managers shall be able to delete a Position (plain confirmation when it has 0 candidates; type-to-confirm matching the position name when `>= 1` candidates exist), cascading to its Candidates, stored CV PDFs, extracted data, and generated `.docx` reports.
 
 ### 1.3 Candidate & CV Ingestion
 * **FR-5 (Batch PDF Upload):** Consultants and Managers shall be able to upload one or multiple PDF files to a Position in a single batch.
