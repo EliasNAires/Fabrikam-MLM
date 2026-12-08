@@ -37,7 +37,7 @@ All authenticated users share read visibility across Positions so consultants ca
 
 ### How the Components Fit Together
 
-*Full Functional & Non-Functional Requirements, Permissions Matrix, and Edge-Case Decision Table live in [`docs/functional-spec.md`](docs/functional-spec.md). The data model lives in [`docs/erd.md`](docs/erd.md), the CV processing flow in [`docs/sequence.md`](docs/sequence.md), the CV extraction and `.docx` rendering pipeline in [`docs/cv-to-reports.md`](docs/cv-to-reports.md), the template ingestion and versioning workflow in [`docs/template_management.md`](docs/template_management.md), the System Architecture Diagram in [`docs/architecture.md`](docs/architecture.md), and the Azure infrastructure, security boundaries, cost breakdown, and CI/CD release guide in [`docs/deployment-and-release.md`](docs/deployment-and-release.md).*
+*Full Functional & Non-Functional Requirements, Permissions Matrix, and Edge-Case Decision Table live in [`docs/functional-spec.md`](docs/functional-spec.md). The data model lives in [`docs/erd.md`](docs/erd.md), the CV processing flow in [`docs/sequence.md`](docs/sequence.md), the CV extraction and `.docx` rendering pipeline in [`docs/cv-to-reports.md`](docs/cv-to-reports.md), the template ingestion and versioning workflow in [`docs/template_management.md`](docs/template_management.md), the System Architecture Diagram in [`docs/architecture.md`](docs/architecture.md), the Azure infrastructure, security boundaries, cost breakdown, and CI/CD release guide in [`docs/deployment-and-release.md`](docs/deployment-and-release.md), and the synthetic calibration and evaluation methodology in [`docs/pipeline-calibration.md`](docs/pipeline-calibration.md).*
 
 ### Key Technical Decisions & Rationale
 

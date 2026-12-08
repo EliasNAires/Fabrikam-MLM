@@ -4,6 +4,7 @@ AGENTS.md
 amendments/
 brief-material/
 tmp-preview/
+tmp-calibration/
 .env
 .env.local
 .env.*
