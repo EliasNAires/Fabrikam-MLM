@@ -235,42 +235,22 @@ def _set_label_value(paragraph: Paragraph, value: str, fallback_label: str) -> N
         _set_paragraph_text(paragraph, f"{prefix}{value}")
 
 
-def _log_missing_anchor(
+def _log_render_warning(
+    event: str,
     *,
     template_id: str | None,
     anchor_id: str,
     field_key: str,
 ) -> None:
     logger.warning(
-        "docx_missing_anchor template_id=%s anchor_id=%s field_key=%s",
+        "%s template_id=%s anchor_id=%s field_key=%s",
+        event,
         template_id or "unknown",
         anchor_id,
         field_key,
         extra={
             "fields": {
-                "event": "docx_missing_anchor",
-                "template_id": template_id,
-                "anchor_id": anchor_id,
-                "field_key": field_key,
-            }
-        },
-    )
-
-
-def _log_missing_inline_placeholder(
-    *,
-    template_id: str | None,
-    anchor_id: str,
-    field_key: str,
-) -> None:
-    logger.warning(
-        "docx_inline_placeholder_missing template_id=%s anchor_id=%s field_key=%s",
-        template_id or "unknown",
-        anchor_id,
-        field_key,
-        extra={
-            "fields": {
-                "event": "docx_inline_placeholder_missing",
+                "event": event,
                 "template_id": template_id,
                 "anchor_id": anchor_id,
                 "field_key": field_key,
@@ -288,7 +268,8 @@ def _resolve_anchor(
 ) -> _AnchorRef | None:
     ref = anchors.get(anchor_id)
     if ref is None:
-        _log_missing_anchor(
+        _log_render_warning(
+            "docx_missing_anchor",
             template_id=template_id,
             anchor_id=anchor_id,
             field_key=field_key,
@@ -328,7 +309,8 @@ def _set_inline(
     """Replace placeholder span(s) in-place, preserving surrounding intra-paragraph run styles."""
     full_text = paragraph.text
     if not placeholder or placeholder not in full_text:
-        _log_missing_inline_placeholder(
+        _log_render_warning(
+            "docx_inline_placeholder_missing",
             template_id=template_id,
             anchor_id=anchor_id,
             field_key=field_key,

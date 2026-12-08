@@ -747,6 +747,47 @@ async def test_pipeline_queue_enforces_maxsize_and_returns_503_when_full(
     await db_session.refresh(report)
     assert report.status == "ready"
 
+    # Batch upload with 1 free slot accepts the first file and rejects the overflow file cleanly
+    # (instead of returning 503 after already enqueuing file 1).
+    partial_pipeline = CvPipeline(
+        session_factory=lambda: None,
+        ai_client=MockAIClient(),
+        blob_ops=BlobOps(upload=_noop, download=_noop_dl, delete=_noop, delete_prefix=_noop),
+        token_bucket=SlidingWindowTokenBucket(tpm_limit=10_000),
+        event_hub=hub,
+        max_queue_size=1,
+    )
+    partial_pipeline._started = True
+    main_module.app.dependency_overrides[get_cv_pipeline_dependency] = lambda: partial_pipeline
+
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "Batch Overflow Candidate CV")
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    batch_res = await api_client.post(
+        f"/api/positions/{position.id}/candidates/upload",
+        data={"client_ids": ["cid-ok", "cid-overflow"]},
+        files=[
+            ("files", ("ok.pdf", pdf_bytes, "application/pdf")),
+            ("files", ("overflow.pdf", pdf_bytes, "application/pdf")),
+        ],
+    )
+    assert batch_res.status_code == 202
+    batch_body = batch_res.json()
+    assert batch_body["accepted"] == ["cid-ok"]
+    assert len(batch_body["rejected"]) == 1
+    assert batch_body["rejected"][0]["client_id"] == "cid-overflow"
+    assert batch_body["rejected"][0]["code"] == "queue_full"
+
+    # When the queue has 0 free slots from the start, batch upload returns 503.
+    full_batch_res = await api_client.post(
+        f"/api/positions/{position.id}/candidates/upload",
+        data={"client_ids": ["cid-none"]},
+        files=[("files", ("none.pdf", pdf_bytes, "application/pdf"))],
+    )
+    assert full_batch_res.status_code == 503
+
 
 async def test_event_hub_subscriber_queue_is_bounded_and_evicts_oldest_on_overflow(
     caplog: pytest.LogCaptureFixture,

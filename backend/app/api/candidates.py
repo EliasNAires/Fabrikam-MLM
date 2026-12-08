@@ -273,10 +273,23 @@ async def upload_candidate_cvs(
         try:
             pipeline.enqueue(job)
         except asyncio.QueueFull as exc:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Processing queue is full. Please try again shortly.",
-            ) from exc
+            if not accepted:
+                raise _queue_full_http_error() from exc
+            rejected.append(
+                RejectedUploadItem(
+                    client_id=client_id,
+                    file_name=file_name,
+                    code="queue_full",
+                    message=_QUEUE_FULL_DETAIL,
+                )
+            )
+            event_hub.publish_job_event(
+                position_id=position_id,
+                uploader_user_id=user.id,
+                client_id=client_id,
+                job={"kind": "failed", "message": _QUEUE_FULL_DETAIL},
+            )
+            continue
         event_hub.publish_job_event(
             position_id=position_id,
             uploader_user_id=user.id,
@@ -320,6 +333,16 @@ async def stream_position_events(
     )
 
 
+_QUEUE_FULL_DETAIL = "Processing queue is full. Please try again shortly."
+
+
+def _queue_full_http_error() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=_QUEUE_FULL_DETAIL,
+    )
+
+
 async def _claim_report(db: AsyncSession, candidate_id: uuid.UUID) -> bool:
     """Atomically claim a candidate's report for queuing if it is not already busy."""
     claim_stmt = (
@@ -344,6 +367,38 @@ async def _restore_report_status(
     )
 
 
+async def _claim_and_enqueue_single_job(
+    *,
+    db: AsyncSession,
+    pipeline: CvPipeline,
+    event_hub: PositionEventHub,
+    position_id: uuid.UUID,
+    candidate: Candidate,
+    job: RegenerateJob | ReplaceCvJob,
+    conflict_detail: str,
+) -> RegenerateResponse:
+    assert candidate.report is not None
+    previous_status = candidate.report.status
+    # Atomic conditional status transition prevents concurrent worker races (TOCTOU).
+    if not await _claim_report(db, candidate.id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=conflict_detail)
+    await db.commit()
+
+    try:
+        pipeline.enqueue(job)
+    except asyncio.QueueFull as exc:
+        await _restore_report_status(db, candidate.id, previous_status)
+        await db.commit()
+        raise _queue_full_http_error() from exc
+
+    event_hub.publish_report_event(
+        position_id=position_id,
+        candidate_id=candidate.id,
+        status="queued",
+    )
+    return RegenerateResponse(queued_ids=[candidate.id], skipped_ids=[])
+
+
 @router.post(
     "/candidates/{candidate_id}/regenerate",
     response_model=RegenerateResponse,
@@ -359,42 +414,22 @@ async def regenerate_candidate_report(
 ) -> RegenerateResponse:
     active_template = await _require_active_template(db)
     candidate = await _require_candidate_with_report(db, position_id, candidate_id)
-    assert candidate.report is not None
-    previous_status = candidate.report.status
-
-    # Atomic conditional status transition prevents concurrent worker races (TOCTOU).
-    if not await _claim_report(db, candidate.id):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This report is already regenerating.",
-        )
-    await db.commit()
-
-    try:
-        pipeline.enqueue(
-            RegenerateJob(
-                job_id=str(uuid.uuid4()),
-                position_id=position_id,
-                candidate_id=candidate.id,
-                template_id=active_template.id,
-                requested_by_user_id=user.id,
-                requested_by_email=user.email,
-            )
-        )
-    except asyncio.QueueFull as exc:
-        await _restore_report_status(db, candidate.id, previous_status)
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Processing queue is full. Please try again shortly.",
-        ) from exc
-
-    event_hub.publish_report_event(
+    return await _claim_and_enqueue_single_job(
+        db=db,
+        pipeline=pipeline,
+        event_hub=event_hub,
         position_id=position_id,
-        candidate_id=candidate.id,
-        status="queued",
+        candidate=candidate,
+        job=RegenerateJob(
+            job_id=str(uuid.uuid4()),
+            position_id=position_id,
+            candidate_id=candidate.id,
+            template_id=active_template.id,
+            requested_by_user_id=user.id,
+            requested_by_email=user.email,
+        ),
+        conflict_detail="This report is already regenerating.",
     )
-    return RegenerateResponse(queued_ids=[candidate.id], skipped_ids=[])
 
 
 @router.post(
@@ -474,10 +509,7 @@ async def bulk_regenerate_reports(
                 await _restore_report_status(db, cid, previous_statuses[cid])
             await db.commit()
             if not enqueued_ids:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Processing queue is full. Please try again shortly.",
-                )
+                raise _queue_full_http_error()
             queued_ids = enqueued_ids
             skipped_ids.extend(overflow_ids)
 
@@ -500,8 +532,6 @@ async def replace_candidate_cv(
 ) -> RegenerateResponse:
     active_template = await _require_active_template(db)
     candidate = await _require_candidate_with_report(db, position_id, candidate_id)
-    assert candidate.report is not None
-    previous_status = candidate.report.status
 
     file_name = file.filename or "candidate.pdf"
     pdf_bytes = await read_upload_bounded(file, MAX_PDF_BYTES)
@@ -513,40 +543,24 @@ async def replace_candidate_cv(
             detail=exc.message,
         ) from exc
 
-    if not await _claim_report(db, candidate.id):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This candidate's report is already regenerating.",
-        )
-    await db.commit()
-
-    try:
-        pipeline.enqueue(
-            ReplaceCvJob(
-                job_id=str(uuid.uuid4()),
-                position_id=position_id,
-                candidate_id=candidate.id,
-                template_id=active_template.id,
-                requested_by_user_id=user.id,
-                requested_by_email=user.email,
-                file_name=file_name,
-                pdf_bytes=pdf_bytes,
-            )
-        )
-    except asyncio.QueueFull as exc:
-        await _restore_report_status(db, candidate.id, previous_status)
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Processing queue is full. Please try again shortly.",
-        ) from exc
-
-    event_hub.publish_report_event(
+    return await _claim_and_enqueue_single_job(
+        db=db,
+        pipeline=pipeline,
+        event_hub=event_hub,
         position_id=position_id,
-        candidate_id=candidate.id,
-        status="queued",
+        candidate=candidate,
+        job=ReplaceCvJob(
+            job_id=str(uuid.uuid4()),
+            position_id=position_id,
+            candidate_id=candidate.id,
+            template_id=active_template.id,
+            requested_by_user_id=user.id,
+            requested_by_email=user.email,
+            file_name=file_name,
+            pdf_bytes=pdf_bytes,
+        ),
+        conflict_detail="This candidate's report is already regenerating.",
     )
-    return RegenerateResponse(queued_ids=[candidate.id], skipped_ids=[])
 
 
 @router.delete("/candidates/{candidate_id}", status_code=status.HTTP_204_NO_CONTENT)

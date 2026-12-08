@@ -476,32 +476,27 @@ class CvPipeline:
         uploaded_paths: list[str] = []
         committed = False
 
-        async def emit_waiting() -> None:
+        async def emit_status(stage: str) -> None:
             await self._set_report_status(
                 position_id=position_id,
                 candidate_id=candidate_id,
-                new_status="queued",
+                new_status=stage,
             )
 
-        async def emit_validating() -> bool:
-            return await self._set_report_status(
+        async def advance_or_abort(stage: str) -> bool:
+            if await self._set_report_status(
                 position_id=position_id,
                 candidate_id=candidate_id,
-                new_status="validating",
+                new_status=stage,
+            ):
+                return True
+            logger.info(
+                "cv_rebuild_aborted_deleted position_id=%s job_id=%s stage=%s",
+                position_id,
+                job_id,
+                stage,
             )
-
-        async def emit_extracting() -> bool:
-            return await self._set_report_status(
-                position_id=position_id,
-                candidate_id=candidate_id,
-                new_status="extracting",
-            )
-
-        async def on_resume_validating() -> None:
-            await emit_validating()
-
-        async def on_resume_extracting() -> None:
-            await emit_extracting()
+            return False
 
         try:
             async with self._session_factory() as db:
@@ -529,19 +524,14 @@ class CvPipeline:
             )
 
             if is_replace:
-                if not await emit_validating():
-                    logger.info(
-                        "cv_rebuild_aborted_deleted position_id=%s job_id=%s stage=validating",
-                        position_id,
-                        job_id,
-                    )
+                if not await advance_or_abort("validating"):
                     return
                 classification = await classify_cv(
                     payload,
                     ai_client=self._ai_client,
                     token_bucket=self._token_bucket,
-                    on_wait=emit_waiting,
-                    on_resume=on_resume_validating,
+                    on_wait=lambda: emit_status("queued"),
+                    on_resume=lambda: emit_status("validating"),
                 )
                 _log_classification_gate(
                     position_id=position_id,
@@ -557,11 +547,7 @@ class CvPipeline:
                         job_id,
                         reason,
                     )
-                    await self._set_report_status(
-                        position_id=position_id,
-                        candidate_id=candidate_id,
-                        new_status="failed",
-                    )
+                    await emit_status("failed")
                     return
 
             position, template, template_bytes = await self._load_position_and_template(
@@ -570,32 +556,18 @@ class CvPipeline:
             )
             # Re-verify candidate existence right before AI extraction so deleted
             # candidates never burn 10k TPM quota or emit a trailing failed SSE event.
-            if not await emit_extracting():
-                logger.info(
-                    "cv_rebuild_aborted_deleted position_id=%s job_id=%s stage=extracting",
-                    position_id,
-                    job_id,
-                )
+            if not await advance_or_abort("extracting"):
                 return
             extracted = await extract_cv_fields(
                 payload,
                 template_schema=template.schema,
                 ai_client=self._ai_client,
                 token_bucket=self._token_bucket,
-                on_wait=emit_waiting,
-                on_resume=on_resume_extracting,
+                on_wait=lambda: emit_status("queued"),
+                on_resume=lambda: emit_status("extracting"),
             )
 
-            if not await self._set_report_status(
-                position_id=position_id,
-                candidate_id=candidate_id,
-                new_status="generating",
-            ):
-                logger.info(
-                    "cv_rebuild_aborted_deleted position_id=%s job_id=%s stage=generating",
-                    position_id,
-                    job_id,
-                )
+            if not await advance_or_abort("generating"):
                 return
             now = datetime.now(UTC)
             t_render = time.monotonic()
