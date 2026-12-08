@@ -7,14 +7,13 @@ from sqlalchemy import select
 from app.api.positions import delete_blob_prefix_dependency
 from app.main import app
 from app.models import Candidate, Position, Report, Template, User
-from app.services.seed import DEFAULT_SEED_PASSWORD
-from tests.conftest import AsyncSessionAdapter
+from tests.conftest import AsyncSessionAdapter, seed_password_for_email
 
 
 async def _sign_in(client: httpx.AsyncClient, email: str) -> None:
     response = await client.post(
         "/api/auth/login",
-        json={"email": email, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": email, "password": seed_password_for_email(email)},
     )
     assert response.status_code == 200
 

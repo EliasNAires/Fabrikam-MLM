@@ -23,9 +23,8 @@ from app.main import app
 from app.models import Candidate, Position, Report, Template, User
 from app.services.cv_pipeline import CvPipeline
 from app.services.events import PositionEventHub
-from app.services.seed import DEFAULT_SEED_PASSWORD
 from app.services.token_bucket import SlidingWindowTokenBucket
-from tests.conftest import AsyncSessionAdapter
+from tests.conftest import AsyncSessionAdapter, seed_password_for_email
 
 MANAGER_EMAIL = "daniel.okafor@fabrikam.example"
 CONSULTANT_EMAIL = "clara.whitfield@fabrikam.example"
@@ -173,7 +172,7 @@ def _make_template_docx_and_schema(version_marker: str = "v1") -> tuple[bytes, d
 async def _login(client: httpx.AsyncClient, email: str) -> None:
     resp = await client.post(
         "/api/auth/login",
-        json={"email": email, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": email, "password": seed_password_for_email(email)},
     )
     assert resp.status_code == 200
 

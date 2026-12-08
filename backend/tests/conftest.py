@@ -12,9 +12,25 @@ from app.api.templates import get_ai_client_dependency
 from app.main import app
 from app.models import Base, User
 from app.services.auth import hash_password, normalize_email
-from app.services.seed import DEFAULT_SEED_PASSWORD, SEED_ACCOUNTS
+from app.services.seed import (
+    DEFAULT_CONSULTANT_SEED_PASSWORD,
+    DEFAULT_MANAGER_SEED_PASSWORD,
+    SEED_ACCOUNTS,
+    default_seed_password_for_role,
+)
 
-_SEED_PASSWORD_HASH = hash_password(DEFAULT_SEED_PASSWORD)
+_ROLE_PASSWORD_HASHES = {
+    "consultant": hash_password(DEFAULT_CONSULTANT_SEED_PASSWORD),
+    "manager": hash_password(DEFAULT_MANAGER_SEED_PASSWORD),
+}
+_SEED_PASSWORD_BY_EMAIL = {
+    normalize_email(account.email): default_seed_password_for_role(account.role)
+    for account in SEED_ACCOUNTS
+}
+
+
+def seed_password_for_email(email: str) -> str:
+    return _SEED_PASSWORD_BY_EMAIL[normalize_email(email)]
 
 
 class AsyncSessionAdapter:
@@ -93,7 +109,7 @@ async def seeded_users(db_session: AsyncSessionAdapter) -> dict[str, User]:
             email=email,
             name=account.name,
             role=account.role,
-            password_hash=_SEED_PASSWORD_HASH,
+            password_hash=_ROLE_PASSWORD_HASHES[account.role],
         )
         db_session.add(user)
         users[email] = user

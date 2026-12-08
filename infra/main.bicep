@@ -45,9 +45,14 @@ param postgresDbName string = 'fabrikam'
 param sessionSecret string
 
 @secure()
-@description('Non-default password for seeded Consultant and Manager accounts stored in Key Vault.')
+@description('Non-default password for seeded Consultant accounts stored in Key Vault (must be distinct from Manager and PostgreSQL passwords).')
 @minLength(8)
-param seedDefaultPassword string
+param seedConsultantPassword string
+
+@secure()
+@description('Non-default password for the seeded Manager account stored in Key Vault (must be distinct from Consultant and PostgreSQL passwords).')
+@minLength(8)
+param seedManagerPassword string
 
 // Built-in Azure RBAC Role Definition IDs
 var acrPullRoleId = subscriptionResourceId(
@@ -287,11 +292,19 @@ resource kvSecretSessionSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = 
   }
 }
 
-resource kvSecretSeedPassword 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+resource kvSecretSeedConsultantPassword 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   parent: keyVault
-  name: 'seed-default-password'
+  name: 'seed-consultant-password'
   properties: {
-    value: seedDefaultPassword
+    value: seedConsultantPassword
+  }
+}
+
+resource kvSecretSeedManagerPassword 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'seed-manager-password'
+  properties: {
+    value: seedManagerPassword
   }
 }
 
@@ -361,8 +374,13 @@ resource backendApp 'Microsoft.App/containerApps@2024-03-01' = if (deployContain
           identity: uamiBackend.id
         }
         {
-          name: 'seed-default-password'
-          keyVaultUrl: kvSecretSeedPassword.properties.secretUri
+          name: 'seed-consultant-password'
+          keyVaultUrl: kvSecretSeedConsultantPassword.properties.secretUri
+          identity: uamiBackend.id
+        }
+        {
+          name: 'seed-manager-password'
+          keyVaultUrl: kvSecretSeedManagerPassword.properties.secretUri
           identity: uamiBackend.id
         }
         {
@@ -430,8 +448,12 @@ resource backendApp 'Microsoft.App/containerApps@2024-03-01' = if (deployContain
               secretRef: 'session-secret'
             }
             {
-              name: 'SEED_DEFAULT_PASSWORD'
-              secretRef: 'seed-default-password'
+              name: 'SEED_CONSULTANT_PASSWORD'
+              secretRef: 'seed-consultant-password'
+            }
+            {
+              name: 'SEED_MANAGER_PASSWORD'
+              secretRef: 'seed-manager-password'
             }
             {
               name: 'COOKIE_SECURE'

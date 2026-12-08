@@ -33,7 +33,7 @@ from app.services.cv_pipeline import (
     _normalize_full_name,
 )
 from app.services.events import PositionEventHub
-from app.services.seed import DEFAULT_SEED_PASSWORD
+from app.services.seed import DEFAULT_MANAGER_SEED_PASSWORD
 
 MANAGER_EMAIL = "daniel.okafor@fabrikam.example"
 
@@ -100,7 +100,7 @@ async def _seed_candidate_graph(
             email=MANAGER_EMAIL,
             name="Daniel Okafor",
             role="manager",
-            password_hash=hash_password(DEFAULT_SEED_PASSWORD),
+            password_hash=hash_password(DEFAULT_MANAGER_SEED_PASSWORD),
         )
         db.add(manager)
         await db.flush()
@@ -183,7 +183,7 @@ async def test_postgres_partial_unique_active_template_index_blocks_concurrent_a
             email=MANAGER_EMAIL,
             name="Daniel Okafor",
             role="manager",
-            password_hash=hash_password(DEFAULT_SEED_PASSWORD),
+            password_hash=hash_password(DEFAULT_MANAGER_SEED_PASSWORD),
         )
         db.add(manager)
         await db.commit()
@@ -317,7 +317,7 @@ async def test_postgres_read_committed_atomic_claim_blocks_concurrent_regen_and_
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             login = await client.post(
                 "/api/auth/login",
-                json={"email": MANAGER_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+                json={"email": MANAGER_EMAIL, "password": DEFAULT_MANAGER_SEED_PASSWORD},
             )
             assert login.status_code == 200
 

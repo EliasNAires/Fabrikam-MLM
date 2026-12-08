@@ -13,9 +13,9 @@ from app.api.templates import (
 )
 from app.main import app
 from app.models import Candidate, Position, Report, Template, User
-from app.services.seed import DEFAULT_SEED_PASSWORD
+from app.services.seed import DEFAULT_MANAGER_SEED_PASSWORD
 from app.services.templates import DraftStore
-from tests.conftest import AsyncSessionAdapter
+from tests.conftest import AsyncSessionAdapter, seed_password_for_email
 
 MANAGER_EMAIL = "daniel.okafor@fabrikam.example"
 CONSULTANT_EMAIL = "clara.whitfield@fabrikam.example"
@@ -48,9 +48,14 @@ def _make_template_docx(
 
 
 async def _login(client: httpx.AsyncClient, email: str) -> None:
+    password = (
+        DEFAULT_MANAGER_SEED_PASSWORD
+        if email == SECOND_MANAGER_EMAIL
+        else seed_password_for_email(email)
+    )
     response = await client.post(
         "/api/auth/login",
-        json={"email": email, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": email, "password": password},
     )
     assert response.status_code == 200
 
@@ -303,7 +308,7 @@ async def test_cancel_expired_owner_and_guardrail_errors(
         email=SECOND_MANAGER_EMAIL,
         name="Elena Vance",
         role="manager",
-        password_hash=hash_password(DEFAULT_SEED_PASSWORD),
+        password_hash=hash_password(DEFAULT_MANAGER_SEED_PASSWORD),
     )
     db_session.add(second_manager)
     await db_session.commit()

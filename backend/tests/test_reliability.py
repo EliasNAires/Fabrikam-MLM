@@ -23,7 +23,10 @@ from app.api.positions import delete_blob_prefix_dependency
 from app.models import Candidate, Position, Report, Template, User
 from app.services.cv_pipeline import BUSY_REPORT_STATUSES, recover_stuck_reports
 from app.services.events import PositionEventHub, stream_position_sse
-from app.services.seed import DEFAULT_SEED_PASSWORD
+from app.services.seed import (
+    DEFAULT_CONSULTANT_SEED_PASSWORD,
+    DEFAULT_MANAGER_SEED_PASSWORD,
+)
 from tests.conftest import AsyncSessionAdapter
 
 MANAGER_EMAIL = "daniel.okafor@fabrikam.example"
@@ -237,7 +240,7 @@ async def test_sse_endpoint_replays_completed_job_before_sync_and_scopes_to_uplo
 
     login = await api_client.post(
         "/api/auth/login",
-        json={"email": CONSULTANT_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": CONSULTANT_EMAIL, "password": DEFAULT_CONSULTANT_SEED_PASSWORD},
     )
     assert login.status_code == 200
 
@@ -261,7 +264,7 @@ async def test_sse_endpoint_replays_completed_job_before_sync_and_scopes_to_uplo
     # Second consultant on the same position receives sync without the uploader's job replay
     login_other = await api_client.post(
         "/api/auth/login",
-        json={"email": SECOND_CONSULTANT_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": SECOND_CONSULTANT_EMAIL, "password": DEFAULT_CONSULTANT_SEED_PASSWORD},
     )
     assert login_other.status_code == 200
 
@@ -315,7 +318,7 @@ async def test_sse_stream_closes_cleanly_when_session_expires_during_heartbeats(
 
     login = await api_client.post(
         "/api/auth/login",
-        json={"email": CONSULTANT_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": CONSULTANT_EMAIL, "password": DEFAULT_CONSULTANT_SEED_PASSWORD},
     )
     assert login.status_code == 200
 
@@ -357,7 +360,7 @@ async def test_manager_delete_position_retries_transient_blob_cleanup_failure(
 
     login = await api_client.post(
         "/api/auth/login",
-        json={"email": MANAGER_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": MANAGER_EMAIL, "password": DEFAULT_MANAGER_SEED_PASSWORD},
     )
     assert login.status_code == 200
 
@@ -437,7 +440,7 @@ async def test_manager_delete_candidate_retries_transient_blob_failure_and_survi
 
     login = await api_client.post(
         "/api/auth/login",
-        json={"email": MANAGER_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": MANAGER_EMAIL, "password": DEFAULT_MANAGER_SEED_PASSWORD},
     )
     assert login.status_code == 200
 
@@ -498,7 +501,7 @@ async def test_upload_buffers_queued_state_immediately_and_overwrites_stale_retr
 
     login = await api_client.post(
         "/api/auth/login",
-        json={"email": CONSULTANT_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": CONSULTANT_EMAIL, "password": DEFAULT_CONSULTANT_SEED_PASSWORD},
     )
     assert login.status_code == 200
 
@@ -735,7 +738,7 @@ async def test_pipeline_queue_enforces_maxsize_and_returns_503_when_full(
 
     login = await api_client.post(
         "/api/auth/login",
-        json={"email": CONSULTANT_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": CONSULTANT_EMAIL, "password": DEFAULT_CONSULTANT_SEED_PASSWORD},
     )
     assert login.status_code == 200
 
@@ -846,7 +849,7 @@ async def test_oversized_upload_content_length_rejected_before_buffering_body(
     # A valid-sized multi-file batch header (e.g. 20 MB for 3 PDFs) is NOT blocked by single cap.
     login = await api_client.post(
         "/api/auth/login",
-        json={"email": MANAGER_EMAIL, "password": DEFAULT_SEED_PASSWORD},
+        json={"email": MANAGER_EMAIL, "password": DEFAULT_MANAGER_SEED_PASSWORD},
     )
     assert login.status_code == 200
     over_template_bytes = b"PK\x03\x04" + b"\x00" * (10 * 1024 * 1024)

@@ -47,7 +47,8 @@ class Settings(BaseSettings):
 
     session_secret: str
     cookie_secure: bool = False
-    seed_default_password: str = "fabrikam-dev"
+    seed_consultant_password: str = "fabrikam-consultant-dev"
+    seed_manager_password: str = "fabrikam-manager-dev"
     applicationinsights_connection_string: str = ""
 
     def active_ai_config(self) -> ActiveAIConfig:
@@ -64,6 +65,18 @@ class Settings(BaseSettings):
             model=self.azure_openai_deployment,
             tpm_limit=self.openai_tpm_limit,
         )
+
+    @model_validator(mode="after")
+    def _validate_seed_passwords(self) -> "Settings":
+        if not self.seed_consultant_password.strip():
+            raise ValueError("SEED_CONSULTANT_PASSWORD must not be blank.")
+        if not self.seed_manager_password.strip():
+            raise ValueError("SEED_MANAGER_PASSWORD must not be blank.")
+        if self.seed_consultant_password == self.seed_manager_password:
+            raise ValueError(
+                "SEED_CONSULTANT_PASSWORD and SEED_MANAGER_PASSWORD must be distinct."
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_ai_credentials(self) -> "Settings":

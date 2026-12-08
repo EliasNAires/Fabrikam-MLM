@@ -20,7 +20,8 @@ services:
       AZURE_STORAGE_CONTAINER: fabrikam-files
       MOCK_AI: "true"
       SESSION_SECRET: local-prod-packaging-test-secret
-      SEED_DEFAULT_PASSWORD: fabrikam-dev
+      SEED_CONSULTANT_PASSWORD: fabrikam-consultant-dev
+      SEED_MANAGER_PASSWORD: fabrikam-manager-dev
       COOKIE_SECURE: "false"
     expose:
       - "8000"

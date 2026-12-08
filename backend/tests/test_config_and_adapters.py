@@ -67,6 +67,32 @@ def test_settings_loads_valid_values() -> None:
     assert settings.mock_ai is True
     assert settings.openai_tpm_limit == 10000
     assert settings.cookie_secure is False
+    assert settings.seed_consultant_password == "fabrikam-consultant-dev"
+    assert settings.seed_manager_password == "fabrikam-manager-dev"
+    assert settings.seed_consultant_password != settings.seed_manager_password
+
+
+def test_settings_rejects_blank_or_shared_seed_passwords() -> None:
+    with pytest.raises(ValidationError, match="SEED_CONSULTANT_PASSWORD"):
+        Settings(
+            _env_file=None,
+            **_base_env(SEED_CONSULTANT_PASSWORD="   "),
+        )  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError, match="SEED_MANAGER_PASSWORD"):
+        Settings(
+            _env_file=None,
+            **_base_env(SEED_MANAGER_PASSWORD=""),
+        )  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError, match="distinct"):
+        Settings(
+            _env_file=None,
+            **_base_env(
+                SEED_CONSULTANT_PASSWORD="same-secret-password",
+                SEED_MANAGER_PASSWORD="same-secret-password",
+            ),
+        )  # type: ignore[arg-type]
 
 
 def test_ai_factory_returns_mock_client_when_mock_ai_enabled() -> None:

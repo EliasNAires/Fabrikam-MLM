@@ -24,12 +24,15 @@ from app.services.cv_extraction import classify_cv, extract_cv_fields
 from app.services.cv_pipeline import CvPipeline, NewUploadJob
 from app.services.events import PositionEventHub
 from app.services.pdf_ingestion import extract_pdf_payload
+from app.services.seed import (
+    DEFAULT_CONSULTANT_SEED_PASSWORD,
+    DEFAULT_MANAGER_SEED_PASSWORD,
+)
 from app.services.token_bucket import SlidingWindowTokenBucket
 from tests.conftest import AsyncSessionAdapter
 
 CONSULTANT_EMAIL = "clara.whitfield@fabrikam.example"
 MANAGER_EMAIL = "daniel.okafor@fabrikam.example"
-DEFAULT_PASSWORD = "fabrikam-dev"
 
 
 def _base_env(**overrides: str) -> dict[str, str]:
@@ -148,7 +151,7 @@ async def test_http_request_middleware_logs_json_skips_health_and_omits_secrets(
         # 3. Authenticated consultant request -> 200 logged with user_role=consultant
         login_resp = await api_client.post(
             "/api/auth/login",
-            json={"email": CONSULTANT_EMAIL, "password": DEFAULT_PASSWORD},
+            json={"email": CONSULTANT_EMAIL, "password": DEFAULT_CONSULTANT_SEED_PASSWORD},
         )
         assert login_resp.status_code == 200
 
@@ -159,7 +162,7 @@ async def test_http_request_middleware_logs_json_skips_health_and_omits_secrets(
 
     raw_output = stream.getvalue()
     assert "RAW_SECRET_COOKIE_VALUE_DO_NOT_LOG" not in raw_output
-    assert DEFAULT_PASSWORD not in raw_output
+    assert DEFAULT_CONSULTANT_SEED_PASSWORD not in raw_output
     assert CONSULTANT_EMAIL not in raw_output
 
     records = [json.loads(line) for line in raw_output.splitlines() if line.strip()]
@@ -483,7 +486,7 @@ async def test_domain_checkpoint_auth_and_delete_audits_emit_metadata_and_omit_p
         # 2. Consultant attempting Manager-only delete -> 403 audit
         await api_client.post(
             "/api/auth/login",
-            json={"email": CONSULTANT_EMAIL, "password": DEFAULT_PASSWORD},
+            json={"email": CONSULTANT_EMAIL, "password": DEFAULT_CONSULTANT_SEED_PASSWORD},
         )
         forbidden = await api_client.delete(f"/api/positions/{pos.id}")
         assert forbidden.status_code == 403
@@ -491,7 +494,7 @@ async def test_domain_checkpoint_auth_and_delete_audits_emit_metadata_and_omit_p
         # 3. Manager cascading candidate delete + position delete audits
         await api_client.post(
             "/api/auth/login",
-            json={"email": MANAGER_EMAIL, "password": DEFAULT_PASSWORD},
+            json={"email": MANAGER_EMAIL, "password": DEFAULT_MANAGER_SEED_PASSWORD},
         )
         del_cand = await api_client.delete(f"/api/positions/{pos.id}/candidates/{cand_one.id}")
         assert del_cand.status_code == 204
