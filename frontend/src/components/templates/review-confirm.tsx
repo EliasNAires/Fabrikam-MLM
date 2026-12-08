@@ -10,7 +10,6 @@ import {
   FieldRuleCell,
   FragmentGroup,
   InstructionsCard,
-  SectionGroupRow,
   StickyActionBar,
   fieldKindBadgeText,
   type ReviewConflict,
@@ -120,10 +119,7 @@ function NewUploadReview({
     : [];
 
   const zeroDifferences =
-    hasActiveVersion &&
-    toCheckFields.length === 0 &&
-    newFields.length === 0 &&
-    droppedActiveFields.length === 0;
+    hasActiveVersion && toCheckFields.length === 0 && newFields.length === 0;
 
   const [unchangedOpen, setUnchangedOpen] = useState(zeroDifferences);
 
@@ -340,8 +336,7 @@ function NewUploadReview({
           </div>
           {hasActiveVersion && (
             <p className="text-xs text-muted-foreground">
-              {toCheckFields.length} to check · {newFields.length} new · {droppedActiveFields.length} removed ·{" "}
-              {unchangedFields.length} unchanged
+              {toCheckFields.length} to check · {newFields.length} new · {unchangedFields.length} unchanged
             </p>
           )}
         </div>
@@ -365,41 +360,13 @@ function NewUploadReview({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {hasActiveVersion && toCheckFields.length > 0 && (
-                <>
-                  <SectionGroupRow colSpan={4} label="TO CHECK" />
-                  {toCheckFields.map((f) => renderFieldRow(f, {}))}
-                </>
-              )}
-
-              {newFields.length > 0 && (
-                <>
-                  {hasActiveVersion && <SectionGroupRow colSpan={4} label="NEW" />}
-                  {newFields.map((f) => renderFieldRow(f, { isNew: hasActiveVersion }))}
-                </>
-              )}
-
-              {hasActiveVersion && droppedActiveFields.length > 0 && (
-                <>
-                  <SectionGroupRow colSpan={4} label="REMOVED" />
-                  {droppedActiveFields.map((removed) => (
-                    <TableRow key={removed.key} className="hover:bg-transparent">
-                      <TableCell className="py-3 pl-4">
-                        <p className="text-sm font-medium text-muted-foreground">{removed.label}</p>
-                      </TableCell>
-                      <TableCell colSpan={3} className="text-[13px] text-muted-foreground">
-                        In v{draft.activeVersionNumber}, not in this template. Reports made with v{draft.versionNumber}{" "}
-                        won&apos;t include it.
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </>
-              )}
+              {hasActiveVersion && toCheckFields.map((f) => renderFieldRow(f, {}))}
+              {newFields.map((f) => renderFieldRow(f, { isNew: hasActiveVersion }))}
             </TableBody>
           </Table>
         )}
 
-        {hasActiveVersion && unchangedFields.length > 0 && (
+        {hasActiveVersion && (unchangedFields.length > 0 || droppedActiveFields.length > 0) && (
           <Collapsible open={unchangedOpen} onOpenChange={setUnchangedOpen} className="border-t">
             <CollapsibleTrigger asChild>
               <button
@@ -431,23 +398,31 @@ function NewUploadReview({
               </button>
             </CollapsibleTrigger>
             <CollapsibleContent className="border-t">
-              <Table>
-                {zeroDifferences && (
-                  <TableHeader>
-                    <TableRow className="bg-background hover:bg-background">
-                      <TableHead className="pl-4">Field</TableHead>
-                      <TableHead>Matches field in v{draft.activeVersionNumber}</TableHead>
-                      <TableHead>If missing in the CV</TableHead>
-                      <TableHead className="w-20 pr-4 text-right">
-                        <span className="sr-only">Dismiss</span>
-                      </TableHead>
-                    </TableRow>
-                  </TableHeader>
-                )}
-                <TableBody>
-                  {unchangedFields.map((f) => renderFieldRow(f, { isUnchanged: true }))}
-                </TableBody>
-              </Table>
+              {unchangedFields.length > 0 && (
+                <Table>
+                  {zeroDifferences && (
+                    <TableHeader>
+                      <TableRow className="bg-background hover:bg-background">
+                        <TableHead className="pl-4">Field</TableHead>
+                        <TableHead>Matches field in v{draft.activeVersionNumber}</TableHead>
+                        <TableHead>If missing in the CV</TableHead>
+                        <TableHead className="w-20 pr-4 text-right">
+                          <span className="sr-only">Dismiss</span>
+                        </TableHead>
+                      </TableRow>
+                    </TableHeader>
+                  )}
+                  <TableBody>
+                    {unchangedFields.map((f) => renderFieldRow(f, { isUnchanged: true }))}
+                  </TableBody>
+                </Table>
+              )}
+              {droppedActiveFields.length > 0 && (
+                <p className="border-t bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
+                  Not in v{draft.versionNumber} (in v{draft.activeVersionNumber}):{" "}
+                  {droppedLabels.join(", ")}
+                </p>
+              )}
             </CollapsibleContent>
           </Collapsible>
         )}

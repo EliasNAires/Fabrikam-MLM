@@ -236,16 +236,19 @@ describe("Review & confirm a template draft (New upload & Edit rules)", () => {
       screen.getByText(/Matching carries each field's missing-field rule over from v3\. Only what changed is listed\./i),
     ).toBeInTheDocument();
 
-    // Diff items (to check, new, removed) are visible immediately; unchanged fields are collapsed
+    // Diff items (to check, new) are visible without subheader noise; unchanged & removed are tucked in the collapsible
     expect(screen.getByText("Current role")).toBeInTheDocument();
     expect(screen.getByText("Notice period")).toBeInTheDocument();
-    expect(screen.getByText("Family status")).toBeInTheDocument();
+    expect(screen.queryByText("TO CHECK")).not.toBeInTheDocument();
+    expect(screen.queryByText("REMOVED")).not.toBeInTheDocument();
     expect(screen.queryByText("Courses")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not in v4 \(in v3\): Family status/i)).not.toBeInTheDocument();
 
-    // Expand unchanged group: match is plain text + Change button, rule override marks Changed from v3
+    // Expand unchanged group: match is plain text + Change button, removed fields sit quietly at the bottom
     const unchangedTrigger = screen.getByRole("button", { name: /2 unchanged fields/i });
     await userEvent.click(unchangedTrigger);
     expect(screen.getByText("Courses")).toBeInTheDocument();
+    expect(screen.getByText(/Not in v4 \(in v3\): Family status/i)).toBeInTheDocument();
     const coursesRow = within(rowFor("Courses"));
     expect(coursesRow.getByText(/Same as in v3/i)).toBeInTheDocument();
 
@@ -376,16 +379,17 @@ describe("Review & confirm a template draft (New upload & Edit rules)", () => {
     expect(confirmed.dateFormat).toBe("DD/MM/YYYY");
   });
 
-  it("carries over the active field's rule and removes the Removed row when rematched", async () => {
+  it("carries over the active field's rule and clears the removed footer note when rematched", async () => {
     renderWithTooltips(<ReviewConfirm draft={draft} onConfirm={vi.fn()} onCancel={vi.fn()} />);
-    expect(screen.getByText(/In v3, not in this template/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /2 unchanged fields/i }));
+    expect(screen.getByText(/Not in v4 \(in v3\): Family status/i)).toBeInTheDocument();
     expect(within(rowFor("Notice period")).getByRole("radio", { name: "Keep blank" })).toBeChecked();
 
     await userEvent.click(within(rowFor("Notice period")).getByRole("combobox"));
     await userEvent.click(screen.getByRole("option", { name: "Family status" }));
 
     expect(within(rowFor("Notice period")).getByRole("radio", { name: "Remove line" })).toBeChecked();
-    expect(screen.queryByText(/In v3, not in this template/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Not in v4 \(in v3\):/i)).not.toBeInTheDocument();
   });
 
   it("clears a restored field's match on Undo if another field claimed that active key", async () => {

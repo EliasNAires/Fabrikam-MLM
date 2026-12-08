@@ -77,19 +77,6 @@ export function fieldKindBadgeText(field: { kindLabel: string; targetCount?: num
     : field.kindLabel;
 }
 
-export function SectionGroupRow({ colSpan, label }: { colSpan: number; label: string }) {
-  return (
-    <TableRow className="bg-muted/35 hover:bg-muted/35">
-      <TableCell
-        colSpan={colSpan}
-        className="py-1.5 pl-4 text-[11px] font-semibold tracking-wider text-muted-foreground"
-      >
-        {label}
-      </TableCell>
-    </TableRow>
-  );
-}
-
 export function FragmentGroup({
   heading,
   children,
