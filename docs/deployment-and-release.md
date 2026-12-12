@@ -2,6 +2,8 @@
 
 Day-2 operational reference for the **Fabrikam Candidate Report Generator** on Microsoft Azure. Covers the Bicep infrastructure topology, identity and secret boundaries, container packaging and database bootstrap, observability, monthly cost breakdown, and the GitHub Actions CI/CD release pipeline.
 
+> **Deactivated:** This environment was taken down on 12 December 2026 (resource group deleted, Key Vault purged), and `.github/workflows/ci-cd.yml` is disabled on GitHub. This page describes the deployment as it ran and was verified live. Rerunning Section 7 against a new resource group recreates it.
+
 For system architecture and local development parity, see [`README.md`](../README.md), [`architecture.md`](architecture.md), and [`local-setup.md`](local-setup.md).
 
 ---
@@ -132,6 +134,8 @@ Estimated monthly run rate for the production topology (fits comfortably within 
 ---
 
 ## 6. How a Change Is Released (CI/CD Pipeline)
+
+> **Disabled:** The workflow is turned off on GitHub, so pushes and PRs trigger neither CI nor deploys. Re-enable it with `gh workflow enable "CI/CD"` only after recreating the Azure environment and its Actions variables and secrets (Section 7).
 
 Releases are automated via `.github/workflows/ci-cd.yml` using passwordless **GitHub OIDC Federated Credentials** (OpenID Connect) scoped strictly to the repository's `main` branch and single Resource Group—zero static `AZURE_CREDENTIALS` secrets.
 
